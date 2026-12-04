@@ -52,6 +52,38 @@ test("turn/session costs sum calls and count unpriced separately", () => {
 	assert.equal(totals.cost, turnCost(turn));
 	assert.equal(totals.turnCosts.t1, totals.cost);
 	assert.equal(totals.turnCosts.t2, null);
+	assert.deepEqual(totals.modelCosts, [{ model: "openrouter:z-ai/glm-5.3-flash", cost: totals.cost }, { model: "not/a-model", cost: null }]);
+});
+
+test("modelCosts: one row per billed model in first-use order, calls of every kind merged, summing to the total", () => {
+	const step = call({ inputTokens: 10_000, outputTokens: 1_000, cacheReadTokens: 5_000, cacheWriteTokens: 2_000, cacheWrite1hTokens: 2_000 });
+	const entry = (id: string, model: string, kind?: string, steps: CallUsage[] = [step]): TurnUsage => ({ id, ...(kind ? { kind } : {}), messageId: id, at: "x", model, steps });
+	const opus = callCost(step, "anthropic:claude-opus-5-5")!;
+	const glm = callCost(step, "openrouter:z-ai/glm-5.3-flash")!;
+	const fallback = callCost(step, "anthropic:claude-opus-5")!;
+	const totals = sessionCost({ turns: [
+		entry("t1", "claude-code:claude-opus-5-5"),
+		entry("check", "claude-code:claude-opus-5-5", "assistant-check"),
+		entry("t2", "openrouter:z-ai/glm-5.3-flash"),
+		entry("plan", "chatgpt:gpt-5"),
+		// The same model through the API key, and a call a fallback model served.
+		entry("t3", "anthropic:claude-opus-5-5", undefined, [step, { ...step, model: "anthropic:claude-opus-5" }]),
+		entry("ping", "anthropic:claude-opus-5-5", "keep-warm"),
+		// An unpriced turn of an already priced model adds nothing and keeps the row's dollars.
+		entry("broken", "openrouter:z-ai/glm-5.3-flash", undefined, [call({ inputTokens: undefined })]),
+		entry("unknown", "missing:fixture"),
+	] });
+	assert.deepEqual(totals.modelCosts.map((row) => row.model), ["anthropic:claude-opus-5-5", "openrouter:z-ai/glm-5.3-flash", "chatgpt:gpt-5", "anthropic:claude-opus-5", "missing:fixture"]);
+	const [opusRow, glmRow, planRow, fallbackRow, unknownRow] = totals.modelCosts;
+	assert.ok(Math.abs(opusRow!.cost! - 4 * opus) < 1e-12, "Claude Code and API-key calls of one model share a row");
+	assert.ok(Math.abs(glmRow!.cost! - glm) < 1e-12);
+	assert.equal(planRow!.cost, null);
+	assert.ok(Math.abs(fallbackRow!.cost! - fallback) < 1e-12, "a fallback's call counts under the fallback model");
+	assert.equal(unknownRow!.cost, null);
+	assert.ok(Math.abs(totals.modelCosts.reduce((sum, row) => sum + (row.cost ?? 0), 0) - totals.cost) < 1e-12);
+	assert.equal(totals.unpriced, 2);
+	assert.deepEqual(sessionCost({ turns: [entry("old", "claude-code:opus")] }).modelCosts.map((row) => row.model), ["anthropic:claude-opus-5-5"], "a stored CLI alias is the model it stood for");
+	assert.deepEqual(sessionCost({ turns: [] }).modelCosts, []);
 });
 
 test("legacy flat-rate jobs remain priceable; missing usage stays absent", () => {

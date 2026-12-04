@@ -1,6 +1,7 @@
 /** Client-safe accounting folds. Rates and calculation live on the server,
  * using Pi's catalog and calculateCost; no copied pricing table lives here. */
 import type { CallUsage, ChatRecord, JobRecord, TurnUsage } from "./contracts.ts";
+import { canonicalModelRef } from "./contracts/claude-code.ts";
 import { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
 
 export type CallPricer = (usage: Partial<CallUsage>, model: string) => number | null;
@@ -11,6 +12,12 @@ export interface SessionPricing {
 	subscriptionProviders?: string[];
 	/** Derived at read time, keyed by the persisted turn's id. Never stored. */
 	turnCosts: Record<string, number | null>;
+	/** Dollars per billed model, in the order the session first used each.
+	 * Every call counts under the model that served it (a fallback's calls
+	 * under the fallback model), and a Claude Code call under the same model
+	 * on the Anthropic provider. Only priced turns add dollars, so the rows sum
+	 * to `cost`; null = the model has no priced turn (unpriced or a plan). */
+	modelCosts: { model: string; cost: number | null }[];
 }
 
 export function isChatGPTPlan(model: string | undefined): boolean {
@@ -82,15 +89,30 @@ export function sessionWriteAmortization(record: Pick<ChatRecord, "turns">): num
 	return tokens && tokens.write > 0 ? tokens.read / tokens.write : null;
 }
 
-export function turnCost(turn: Pick<TurnUsage, "model" | "steps">, price: CallPricer): number | null {
+/** Each step's dollars, or null when the turn has no price (a subscription
+ * model, no steps, or any step without one). */
+function stepCosts(turn: Pick<TurnUsage, "model" | "steps">, price: CallPricer): number[] | null {
 	if (isSubscriptionModel(turn.model) || turn.steps.length === 0) return null;
-	let total = 0;
+	const costs: number[] = [];
 	for (const step of turn.steps) {
 		const cost = price(step, turn.model);
 		if (cost === null) return null;
-		total += cost;
+		costs.push(cost);
 	}
-	return total;
+	return costs;
+}
+
+export function turnCost(turn: Pick<TurnUsage, "model" | "steps">, price: CallPricer): number | null {
+	return stepCosts(turn, price)?.reduce((total, cost) => total + cost, 0) ?? null;
+}
+
+/** The model a usage stamp is billed as: a Claude Code stamp is the same
+ * model under the Anthropic provider (one identity per Claude model). */
+function billedModel(model: string): string {
+	const colon = model.indexOf(":");
+	if (colon < 0) return model;
+	const ref = canonicalModelRef({ provider: model.slice(0, colon), id: model.slice(colon + 1) });
+	return `${ref.provider}:${ref.id}`;
 }
 
 export function sessionCost(record: Pick<ChatRecord, "turns">, price: CallPricer): SessionPricing {
@@ -98,14 +120,26 @@ export function sessionCost(record: Pick<ChatRecord, "turns">, price: CallPricer
 	let unpriced = 0;
 	let subscription = 0;
 	const turnCosts: Record<string, number | null> = {};
+	const byModel = new Map<string, number | null>();
 	for (const turn of record.turns ?? []) {
-		const dollars = turnCost(turn, price);
+		const steps = stepCosts(turn, price);
+		const dollars = steps?.reduce((total, step) => total + step, 0) ?? null;
 		turnCosts[turn.id] = dollars;
 		if (isSubscriptionModel(turn.model)) subscription++;
 		else if (dollars === null) unpriced++;
 		else cost += dollars;
+		if (steps === null) {
+			const model = billedModel(turn.model);
+			if (!byModel.has(model)) byModel.set(model, null);
+		} else {
+			turn.steps.forEach((step, i) => {
+				const model = billedModel(step.model ?? turn.model);
+				byModel.set(model, (byModel.get(model) ?? 0) + steps[i]!);
+			});
+		}
 	}
-	return { cost, unpriced, ...(subscription ? { subscription, subscriptionProviders: subscriptionLabels((record.turns ?? []).map((turn) => turn.model)) } : {}), turnCosts };
+	const modelCosts = [...byModel].map(([model, dollars]) => ({ model, cost: dollars }));
+	return { cost, unpriced, ...(subscription ? { subscription, subscriptionProviders: subscriptionLabels((record.turns ?? []).map((turn) => turn.model)) } : {}), turnCosts, modelCosts };
 }
 
 export function jobCost(job: Pick<JobRecord, "usage">, price: CallPricer): number | null {

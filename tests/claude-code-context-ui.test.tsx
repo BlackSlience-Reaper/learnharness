@@ -39,7 +39,7 @@ test("compact CLI context is numeric only; effective-window explanation appears 
 	assert(!summary.textContent?.includes("window")); assert(!summary.textContent?.includes("budget"));
 	await act(async () => summary.click());
 	assert.match(document.querySelector('[data-testid="stats-detail"]')?.textContent ?? "", /Window reported by Claude Code; may be lower for auto-compaction\./);
-	assert.equal(document.querySelector('[data-testid="stats-detail"] li > span:last-child > span:last-child')?.textContent, "—");
+	assert.equal(document.querySelector('[data-testid="stats-models"]'), null, "no pricing was supplied: no model rows");
 	assert.equal(document.querySelector('[data-testid="stats-context"]')?.textContent, "42k / 200k");
 	await act(async () => render(null));
 	assert.equal(document.querySelector('[data-testid="stats-context"]')?.textContent, "42k");

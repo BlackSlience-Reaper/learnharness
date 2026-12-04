@@ -66,7 +66,7 @@ test("prompt-from-cache share appears only inside expanded session stats, follow
 	}
 });
 
-test("console-style cache rows: Write amort., Expired rewrites (0 shown) and Keep-warm pings, which stay out of the numbered Turns", async () => {
+test("console-style cache rows: Write amort., Expired rewrites (0 shown) and Keep-warm pings, which fold into their model's row", async () => {
 	const originalFetch = globalThis.fetch;
 	const catalog: ModelCatalogResponse = { models: [], providers: [], defaults: null,
 		slots: { strong: null, cheap: null, vision: null }, rolePins: {} as ModelCatalogResponse["rolePins"] };
@@ -83,7 +83,7 @@ test("console-style cache rows: Write amort., Expired rewrites (0 shown) and Kee
 		steps: [{ inputTokens: 2, outputTokens: 1, cacheReadTokens: read, cacheWriteTokens: write, reasoningTokens: 0 }],
 	});
 	const turns = [entry("t1", 0, 1000), entry("ping1", 1000, 0, "keep-warm"), entry("t2", 1000, 200), entry("ping2", 1200, 0, "keep-warm")];
-	const pricing: SessionPricing = { cost: 0.5, unpriced: 0, turnCosts: { t1: 0.3, ping1: 0.001, t2: 0.197, ping2: 0.002 } };
+	const pricing: SessionPricing = { cost: 0.5, unpriced: 0, turnCosts: { t1: 0.3, ping1: 0.001, t2: 0.197, ping2: 0.002 }, modelCosts: [{ model: "anthropic:claude-fable-5-2", cost: 0.5 }] };
 	const render = (props: Partial<React.ComponentProps<typeof StatsBar>>) => root.render(<InteractionLayersProvider><StatsBar chatId="fixture" turns={turns} pricing={pricing} {...props} /></InteractionLayersProvider>);
 	const row = (testid: string) => host.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
 	try {
@@ -100,8 +100,7 @@ test("console-style cache rows: Write amort., Expired rewrites (0 shown) and Kee
 		assert.equal(row("stats-keep-warm")?.textContent, "Keep-warm pings2 · $0.0030");
 		assert.equal(row("stats-cost")?.textContent, "$0.5000", "totals include pings");
 		const listed = [...detail.querySelectorAll("li")].map((li) => li.textContent);
-		assert.equal(listed.length, 2, "pings are not numbered turns");
-		assert.match(listed[1]!, /^#2 · /);
+		assert.deepEqual(listed, ["claude-fable-5-2 · anthropic$0.5000"], "one row for the model, turns and pings folded in");
 
 		await act(async () => render({ cacheExpiry: { count: 7, tokens: 584_966, inFlightCount: 1, inFlightTokens: 41_500 } }));
 		assert.equal(row("stats-expired-rewrites")?.textContent, "Expired rewrites7");
@@ -120,7 +119,7 @@ test("console-style cache rows: Write amort., Expired rewrites (0 shown) and Kee
 	}
 });
 
-test("a title call is listed in the Turns with its kind label; keep-warm pings stay out", async () => {
+test("Models lists one row per model in place of the turn list: calls of every kind merged, plan and unpriced models labelled", async () => {
 	const originalFetch = globalThis.fetch;
 	const catalog: ModelCatalogResponse = { models: [], providers: [], defaults: null,
 		slots: { strong: null, cheap: null, vision: null }, rolePins: {} as ModelCatalogResponse["rolePins"] };
@@ -132,19 +131,33 @@ test("a title call is listed in the Turns with its kind label; keep-warm pings s
 	};
 	const host = document.createElement("div"); document.body.append(host);
 	const root = createRoot(host);
-	const entry = (id: string, kind?: string): TurnUsage => ({
-		id, ...(kind ? { kind } : {}), messageId: `m-${id}`, at: "2026-12-02T00:00:00Z", model: "anthropic:claude-fable-5-2",
+	const entry = (id: string, kind?: string, model = "anthropic:claude-fable-5-2"): TurnUsage => ({
+		id, ...(kind ? { kind } : {}), messageId: `m-${id}`, at: "2026-12-02T00:00:00Z", model,
 		steps: [{ inputTokens: 2, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, reasoningTokens: 0 }],
 	});
-	const turns = [entry("t1"), entry("title1", "title"), entry("ping1", "keep-warm")];
-	const pricing: SessionPricing = { cost: 0.3, unpriced: 0, turnCosts: { t1: 0.1, title1: 0.1, ping1: 0.1 } };
+	const turns = [entry("t1"), entry("title1", "title"), entry("check1", "assistant-check"), entry("ping1", "keep-warm"),
+		entry("plan1", undefined, "chatgpt:fixture"), entry("unknown1", undefined, "missing:fixture")];
+	const pricing: SessionPricing = { cost: 0.4, unpriced: 1, subscription: 1, subscriptionProviders: ["ChatGPT"],
+		turnCosts: { t1: 0.1, title1: 0.1, check1: 0.1, ping1: 0.1, plan1: null, unknown1: null },
+		modelCosts: [{ model: "anthropic:claude-fable-5-2", cost: 0.4 }, { model: "chatgpt:fixture", cost: null }, { model: "missing:fixture", cost: null }] };
+	const listed = () => [...host.querySelectorAll('[data-testid="stats-models"] li')].map((li) => li.textContent ?? "");
 	try {
 		await act(async () => root.render(<InteractionLayersProvider><StatsBar chatId="fixture" turns={turns} pricing={pricing} /></InteractionLayersProvider>));
 		await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="stats-summary"]')!.click());
-		const listed = [...host.querySelectorAll('[data-testid="stats-detail"] li')].map((li) => li.textContent ?? "");
-		assert.equal(listed.length, 2, "the ping is not a listed turn");
-		assert.match(listed[1]!, /^#2 · title · /);
-		assert.doesNotMatch(listed[0]!, /title|keep-warm/);
+		const detail = host.querySelector('[data-testid="stats-detail"]')!;
+		assert.deepEqual(listed(), ["claude-fable-5-2 · anthropic$0.4000", "fixture · chatgptChatGPT", "fixture · missing—"]);
+		assert.match(detail.textContent ?? "", /Models/);
+		assert.doesNotMatch(detail.textContent ?? "", /Turns|#1|steps|title|assistant-check/, "no per-turn rows or kind labels");
+
+		// A session that used one model still gets its row.
+		const single: SessionPricing = { cost: 0.1, unpriced: 0, turnCosts: { t1: 0.1 }, modelCosts: [{ model: "anthropic:claude-fable-5-2", cost: 0.1 }] };
+		await act(async () => root.render(<InteractionLayersProvider><StatsBar chatId="fixture" turns={[entry("t1")]} pricing={single} /></InteractionLayersProvider>));
+		assert.deepEqual(listed(), ["claude-fable-5-2 · anthropic$0.1000"]);
+
+		// Nothing priced yet (no pricing projection): no section.
+		await act(async () => root.render(<InteractionLayersProvider><StatsBar chatId="fixture" turns={[entry("t1")]} /></InteractionLayersProvider>));
+		assert.equal(host.querySelector('[data-testid="stats-models"]'), null);
+		assert.doesNotMatch(detail.textContent ?? "", /Models/);
 	} finally {
 		await act(async () => root.unmount()); host.remove(); globalThis.fetch = originalFetch;
 	}

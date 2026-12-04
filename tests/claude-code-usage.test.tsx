@@ -51,7 +51,7 @@ test("one-hour cache writes cost twice the input rate; stored CLI aliases price 
 test("mixed session totals show dollars and subscription labels, with no CLI label", () => {
 	const cli: TurnUsage = { id: "cli", messageId: "cli", at: "2026-10-28T00:00:00Z", model: "claude-code:sonnet", steps: [step] };
 	const api = { ...cli, id: "api", messageId: "api", model: "openai:fixture" };
-	const pricing = { cost: 0.15, unpriced: 0, turnCosts: { cli: 0.03, api: 0.12 } };
+	const pricing = { cost: 0.15, unpriced: 0, turnCosts: { cli: 0.03, api: 0.12 }, modelCosts: [{ model: "openai:fixture", cost: 0.12 }, { model: "anthropic:claude-sonnet-5-5", cost: 0.03 }] };
 	const html = renderToStaticMarkup(<StatsBar turns={[api, cli]} pricing={pricing} />);
 	assert.match(html, /data-testid="stats-cost">\$0\.1500<\/span>/);
 	const subscription = { ...cli, id: "plan", messageId: "plan", model: "chatgpt:fixture" };

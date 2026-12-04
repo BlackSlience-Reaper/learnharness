@@ -36,7 +36,8 @@ export function expiredRewritesTitle(stats: CacheExpiryStats): string {
  * The below-composer stats bar (wave 4 observability): the session's
  * money/context footprint as one quiet row beneath the composer —
  * LEFT-aligned: context window + session cost; RIGHT-aligned: model +
- * thinking level. Clicking the left side opens the per-turn detail popover.
+ * thinking level. Clicking the left side opens the detail popover (totals,
+ * cache figures, dollars per model).
  *
  *  Pre-chat views (home, /chat/new) render NO left side at all (owner,
  *  wave 7 sweep: the knowledge-context budget slider that used to live
@@ -109,11 +110,10 @@ export function StatsBar({
 	// (as the console does; plan 3.11).
 	const cacheReadShare = useMemo(() => sessionCacheReadShare({ turns }), [turns]);
 	const writeAmortization = useMemo(() => sessionWriteAmortization({ turns }), [turns]);
-	// Keep-warm pings cost money (totals include them) but are not turns: the
-	// numbered list and the unpriced-turn count skip them; they get one row.
-	const listedTurns = useMemo(() => turns.filter((turn) => turn.kind !== "keep-warm"), [turns]);
+	// Keep-warm pings cost money (totals and their model's row include them)
+	// but are not turns: the unpriced-turn count skips them; they get one row.
 	const pings = useMemo(() => turns.filter((turn) => turn.kind === "keep-warm"), [turns]);
-	const { cost = 0, unpriced = turns.length, subscription = 0 } = pricing ?? {};
+	const { cost = 0, unpriced = turns.length, subscription = 0, modelCosts = [] } = pricing ?? {};
 	const pingCosts = pings.map((turn) => pricing?.turnCosts[turn.id] ?? null);
 	const unpricedPings = pings.filter((turn, i) => pingCosts[i] === null && !isSubscriptionModel(turn.model)).length;
 	const pingCostLabel = pingCosts.some((c) => c === null) ? "—" : formatUsd(pingCosts.reduce<number>((sum, c) => sum + (c ?? 0), 0));
@@ -219,28 +219,23 @@ export function StatsBar({
 								</div>
 							)}
 						</div>
-						{listedTurns.length > 0 && (
+						{modelCosts.length > 0 && (
 							<>
 								<div className="mb-1 mt-2.5 border-t pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-									Turns
+									Models
 								</div>
-								{/* overscroll-contain: at either end of the list the wheel
+								{/* One row per model, every call it served folded in.
+								    overscroll-contain: at either end of the list the wheel
 								    stops here instead of chaining to the dock's own scroller. */}
-								<ul className="flex max-h-56 flex-col gap-1 overflow-y-auto overscroll-contain">
-									{listedTurns.map((turn, i) => {
-										const c = pricing?.turnCosts[turn.id] ?? null;
-										return (
-											<li key={`${turn.messageId}-${i}`} className="flex items-center justify-between gap-2">
-												<span className="truncate text-muted-foreground">
-													#{i + 1} · {turn.kind ? `${turn.kind} · ` : ""}{prettyModel(turn.model, true)}
-												</span>
-												<span className="flex shrink-0 items-center gap-2 tabular-nums text-card-foreground">
-													<span className="text-muted-foreground">{turn.steps.length} steps</span>
-													<span>{subscriptionLabel(turn.model) ?? (c === null ? "—" : formatUsd(c))}</span>
-												</span>
-											</li>
-										);
-									})}
+								<ul data-testid="stats-models" className="flex max-h-56 flex-col gap-1 overflow-y-auto overscroll-contain">
+									{modelCosts.map(({ model, cost: dollars }) => (
+										<li key={model} className="flex items-center justify-between gap-2">
+											<span className="truncate text-muted-foreground">{prettyModel(model, true)}</span>
+											<span className="shrink-0 tabular-nums text-card-foreground">
+												{subscriptionLabel(model) ?? (dollars === null ? "—" : formatUsd(dollars))}
+											</span>
+										</li>
+									))}
 								</ul>
 							</>
 						)}
