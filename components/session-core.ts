@@ -14,7 +14,7 @@
  */
 
 import type { AgentEvent } from "@earendil-works/pi-agent-core";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ImageContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
 	needsContinuation,
 	activeProblemOf,
@@ -300,10 +300,13 @@ export interface SessionState {
 	steerQueue: SteerQueueItem[];
 }
 
-/** One queued composer steer: the client-minted id (the upsert key) + text. */
+/** One queued composer steer: the client-minted id (the upsert key) + text.
+ *  `images` are the prepared blocks it was sent with — kept so a withdrawn
+ *  steer (Edit / Send now) gives back everything the learner sent. */
 export interface SteerQueueItem {
 	id: string;
 	text: string;
+	images?: ImageContent[];
 }
 
 /** The indicator's fold (pure): a queued steer stays visible until its id
@@ -1177,7 +1180,7 @@ export class SessionModel {
 		if (!t && !images?.length) { settleDelivery(); return false; }
 		this.invalidateCanonicalReads();
 		const id = `steer_${localId()}`;
-		this.steerQueueValue = [...this.steerQueueValue, { id, text: t }];
+		this.steerQueueValue = [...this.steerQueueValue, { id, text: t, ...(images?.length ? { images: images.map((image) => ({ ...image })) } : {}) }];
 		this.onChange?.();
 		const dropSteer = () => {
 			this.steerQueueValue = this.steerQueueValue.filter((s) => s.id !== id);
@@ -1215,6 +1218,45 @@ export class SessionModel {
 			this.setError((err as Error).message);
 		}
 		return false;
+	}
+
+	/**
+	 * WITHDRAW a queued steer (the queue line's Edit and Send now,
+	 * 2026-12-05): ask the server to take it out of the queue. Resolves
+	 * with the item — its line already gone — once the server confirms no
+	 * run will deliver it; the caller owns the words again. Resolves null
+	 * when it could not be taken back: a 409 means the run already drained
+	 * it (its card lands and the line dies on its own), anything else
+	 * surfaces as the session error and the line stays.
+	 *
+	 * `holdRest` (Send now): the other queued steers stay queued behind the
+	 * message being sent ahead of them.
+	 */
+	async withdrawSteer(id: string, holdRest = false): Promise<SteerQueueItem | null> {
+		const item = this.steerQueueValue.find((s) => s.id === id);
+		if (!item) return null;
+		try {
+			const res = await this.fetch(`/api/chats/${this.chatId}/steer/withdraw`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ id, ...(holdRest ? { holdRest: true } : {}) }),
+			});
+			if (!res.ok) {
+				if (res.status === 409) await res.text().catch(() => {});
+				else this.setError((await res.text().catch(() => "")) || `The message could not be taken back (${res.status}).`);
+				return null;
+			}
+			await res.text().catch(() => {});
+		} catch (err) {
+			this.setError((err as Error).message);
+			return null;
+		}
+		// Gone already (its card landed while the request was in flight is a
+		// 409 above; a reload cannot reach here) — otherwise drop the line.
+		if (!this.steerQueueValue.some((s) => s.id === id)) return null;
+		this.steerQueueValue = this.steerQueueValue.filter((s) => s.id !== id);
+		this.onChange?.();
+		return item;
 	}
 
 	/** The answer path (the dock): the answer IS the question call's tool

@@ -31,6 +31,42 @@ describe("QueuedSteersBody (the quiet queue above the composer)", () => {
 
 	it("empty queue renders nothing", () => {
 		assert.equal(renderToStaticMarkup(<QueuedSteersBody steers={[]} />), "");
+		assert.equal(renderToStaticMarkup(<QueuedSteersBody steers={[]} onEdit={() => {}} onSendNow={() => {}} />), "");
+	});
+
+	it("without the handlers a line is read-only — no buttons (a question owns the dock)", () => {
+		const steers = [{ id: "steer_a", text: "a" }];
+		for (const html of [
+			renderToStaticMarkup(<QueuedSteersBody steers={steers} />),
+			renderToStaticMarkup(<QueuedSteersBody steers={steers} onEdit={() => {}} />),
+			renderToStaticMarkup(<QueuedSteersBody steers={steers} onSendNow={() => {}} />),
+		]) {
+			assert.doesNotMatch(html, /<button/);
+			assert.doesNotMatch(html, /queued-steer-edit|queued-steer-send-now/);
+		}
+	});
+
+	it("with the handlers every line carries Edit and Send now — always visible, quiet, no chrome", () => {
+		const html = renderToStaticMarkup(
+			<QueuedSteersBody
+				steers={[{ id: "steer_a", text: "first" }, { id: "steer_b", text: "second" }]}
+				onEdit={() => {}}
+				onSendNow={() => {}}
+			/>,
+		);
+		assert.equal(html.match(/data-testid="queued-steer"/g)?.length, 2, "one row per steer");
+		assert.equal(html.match(/<span/g)?.length, 2, "the text line itself is unchanged");
+		assert.equal(html.match(/data-testid="queued-steer-edit"/g)?.length, 2);
+		assert.equal(html.match(/data-testid="queued-steer-send-now"/g)?.length, 2);
+		assert.equal(html.match(/aria-label="Edit"/g)?.length, 2);
+		assert.equal(html.match(/aria-label="Send now"/g)?.length, 2);
+		assert.equal(html.match(/type="button"/g)?.length, 4, "never a form submit");
+		assert.match(html, /lucide-pencil/, "the pencil");
+		assert.match(html, /lucide-corner-down-left/, "the Enter glyph marks Send now");
+		assert.match(html, /hover:text-foreground/, "brightens on hover");
+		assert.doesNotMatch(html, /opacity-0|group-hover|invisible|class="[^"]*\bhidden\b/, "always visible, not hover-revealed");
+		assert.doesNotMatch(html, /bg-|border|rounded/, "still no background, no container");
+		assert.ok(html.indexOf("queued-steer-edit") < html.indexOf("queued-steer-send-now"), "Edit, then Send now");
 	});
 });
 

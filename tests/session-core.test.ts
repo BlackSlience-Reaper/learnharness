@@ -2181,6 +2181,55 @@ describe("asking about the open question", () => {
 		assert.ok(calls.includes("/api/chat"));
 	});
 
+	it("withdrawSteer: the server's yes drops the line and gives the message back, images included", async () => {
+		const bodies: { url: string; body: unknown }[] = [];
+		const m = model({ initialMessages: [assistantMsg("a", "hi")], fetch: async (url, init) => {
+			bodies.push({ url: String(url), body: JSON.parse(String(init?.body)) });
+			return Response.json({ ok: true });
+		} });
+		const image = { type: "image" as const, data: "AAAA", mimeType: "image/png" };
+		await m.steer("first", [image]);
+		await m.steer("second");
+		const [first, second] = m.getState().steerQueue;
+		assert.deepEqual(first!.images, [image], "the queue keeps what was sent");
+		assert.equal(second!.images, undefined);
+
+		const taken = await m.withdrawSteer(first!.id);
+		assert.deepEqual(taken, { id: first!.id, text: "first", images: [image] });
+		assert.deepEqual(m.getState().steerQueue.map((s) => s.text), ["second"]);
+		assert.deepEqual(bodies.at(-1), { url: "/api/chats/chat_x/steer/withdraw", body: { id: first!.id } });
+
+		assert.equal((await m.withdrawSteer(second!.id, true))?.text, "second");
+		assert.deepEqual(bodies.at(-1)!.body, { id: second!.id, holdRest: true }, "Send now holds the rest");
+		assert.equal(m.getState().steerQueue.length, 0);
+		const posts = bodies.length;
+		assert.equal(await m.withdrawSteer(second!.id), null, "an unknown line asks nothing");
+		assert.equal(bodies.length, posts);
+	});
+
+	it("withdrawSteer: a 409 (already drained) keeps the line quietly; other failures surface", async () => {
+		let mode: "drained" | "broken" | "offline" = "drained";
+		const m = model({ initialMessages: [assistantMsg("a", "hi")], fetch: async (url) => {
+			if (!String(url).endsWith("/steer/withdraw")) return Response.json({ ok: true });
+			if (mode === "offline") throw new TypeError("offline");
+			return mode === "drained" ? Response.json({ error: "this message is no longer queued" }, { status: 409 }) : new Response("boom", { status: 500 });
+		} });
+		await m.steer("typed mid-turn");
+		const id = m.getState().steerQueue[0]!.id;
+
+		assert.equal(await m.withdrawSteer(id), null);
+		assert.equal(m.getState().steerQueue.length, 1, "the line waits for its card");
+		assert.equal(m.getState().error, null, "nothing went wrong: the run simply got there first");
+
+		mode = "broken";
+		assert.equal(await m.withdrawSteer(id), null);
+		assert.equal(m.getState().error?.message, "boom");
+		mode = "offline";
+		assert.equal(await m.withdrawSteer(id), null);
+		assert.equal(m.getState().error?.message, "offline");
+		assert.equal(m.getState().steerQueue.length, 1, "a failed request never drops his words");
+	});
+
 	it("requests a hint without touching the session status, and maps refusals", async () => {
 		const bodies: unknown[] = [];
 		const entry = { id: "qa_1", requestId: "r", toolCallId: "q1", tool: "quiz", op: "hint", at: "t", model: "m", hint: "Look again." };

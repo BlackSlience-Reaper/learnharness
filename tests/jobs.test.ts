@@ -56,6 +56,9 @@ import {
 	noteSteersDurable,
 	discardChatDeliveries,
 	reconcileUserSteers,
+	releaseHeldUserSteers,
+	hasHeldUserSteers,
+	withdrawUserSteer,
 	recoverStaleJobs,
 	registerLiveAgent,
 	setJobRespawn,
@@ -1939,5 +1942,138 @@ describe("composer steering: steerLiveChat + the deliver-or-requeue lifecycle", 
 		assert.deepEqual((next.handed[0] as { id: string }).id, "steer_s1");
 		unregisterLiveAgent(chatId);
 		reconcileUserSteers(chatId, [stranded, delivered] as never); // cleanup
+	});
+});
+
+// ─── the queue line's Edit / Send now (owner spec 2026-12-05) ───────────────
+
+describe("composer steering: withdrawUserSteer + the held rest", () => {
+	/** pi's steering queue in "all" mode, as far as the registry touches it. */
+	function queueAgent(): { queue: { id?: string }[]; drain: () => { id?: string }[]; agent: unknown } {
+		const stand = {
+			queue: [] as { id?: string }[],
+			drain: () => stand.queue.splice(0),
+			agent: {
+				steer: (m: { id?: string }) => { stand.queue.push(m); },
+				peekQueuedMessages: () => stand.queue.slice(),
+				clearSteeringQueue: () => { stand.queue.length = 0; },
+			},
+		};
+		return stand;
+	}
+	const steerMsg = (id: string) => ({ id, role: "user", content: id, timestamp: 1 });
+
+	it("takes a queued steer out of the live queue; everything else keeps its order", () => {
+		const chatId = chatStore.createChat("withdraw: live").id;
+		const live = queueAgent();
+		registerLiveAgent(chatId, live.agent as never);
+		const other = { role: "custom", content: "context update without an id" };
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_w1") as never), true);
+		(live.agent as { steer: (m: unknown) => void }).steer(other);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_w2") as never), true);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_w3") as never), true);
+
+		assert.equal(withdrawUserSteer(chatId, "steer_w2"), true);
+		assert.deepEqual(live.queue, [steerMsg("steer_w1"), other, steerMsg("steer_w3")], "only the withdrawn one left the vehicle");
+		assert.equal(live.queue[1], other, "the same message objects go back");
+		assert.equal(withdrawUserSteer(chatId, "steer_w2"), false, "a second withdrawal finds nothing");
+
+		// The registry forgot it too: a later run never hands it.
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [] as never);
+		const next = queueAgent();
+		registerLiveAgent(chatId, next.agent as never);
+		assert.deepEqual(next.queue.map((m) => m.id), ["steer_w1", "steer_w3"]);
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [steerMsg("steer_w1"), steerMsg("steer_w3")] as never); // cleanup
+	});
+
+	it("refuses once the live run drained it — the card is landing, the queue is untouched", () => {
+		const chatId = chatStore.createChat("withdraw: drained").id;
+		const live = queueAgent();
+		registerLiveAgent(chatId, live.agent as never);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_d1") as never), true);
+		live.drain(); // the response boundary took it
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_d2") as never), true);
+		assert.equal(withdrawUserSteer(chatId, "steer_d1"), false);
+		assert.deepEqual(live.queue.map((m) => m.id), ["steer_d2"], "the still-queued one was not disturbed");
+		assert.equal(withdrawUserSteer(chatId, "steer_unknown"), false, "an id that was never queued");
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [steerMsg("steer_d1"), steerMsg("steer_d2")] as never); // cleanup
+	});
+
+	it("takes back a steer stranded with no run live", () => {
+		const chatId = chatStore.createChat("withdraw: stranded").id;
+		const dead = queueAgent();
+		registerLiveAgent(chatId, dead.agent as never);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_s9") as never), true);
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [] as never); // settled without delivering it
+
+		assert.equal(withdrawUserSteer(chatId, "steer_s9"), true);
+		const next = queueAgent();
+		registerLiveAgent(chatId, next.agent as never);
+		assert.equal(next.queue.length, 0, "nothing rides the next run");
+		unregisterLiveAgent(chatId);
+	});
+
+	it("holdRest: the other steers skip the next run's start poll and join once its first reply has started", () => {
+		const chatId = chatStore.createChat("withdraw: hold rest").id;
+		const interrupted = queueAgent();
+		registerLiveAgent(chatId, interrupted.agent as never);
+		for (const id of ["steer_h1", "steer_h2", "steer_h3"]) assert.equal(steerLiveChat(chatId, steerMsg(id) as never), true);
+		assert.equal(hasHeldUserSteers(chatId), false);
+
+		// Send now on the middle one, then the run is aborted and settles.
+		assert.equal(withdrawUserSteer(chatId, "steer_h2", true), true);
+		assert.equal(hasHeldUserSteers(chatId), true);
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [] as never);
+
+		// The plain send's run: nothing is handed for the start poll …
+		const next = queueAgent();
+		registerLiveAgent(chatId, next.agent as never);
+		assert.equal(next.queue.length, 0, "held steers stay out of the start poll");
+		// … a stale agent can never release them …
+		releaseHeldUserSteers(chatId, interrupted.agent as never);
+		assert.equal(next.queue.length, 0);
+		assert.equal(hasHeldUserSteers(chatId), true);
+		// … the first reply starting hands them, in their original order, once.
+		releaseHeldUserSteers(chatId, next.agent as never);
+		assert.deepEqual(next.queue.map((m) => m.id), ["steer_h1", "steer_h3"]);
+		assert.equal(hasHeldUserSteers(chatId), false);
+		releaseHeldUserSteers(chatId, next.agent as never);
+		registerLiveAgent(chatId, next.agent as never);
+		assert.equal(next.queue.length, 2, "never handed twice");
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [steerMsg("steer_h1"), steerMsg("steer_h3")] as never); // cleanup
+	});
+
+	it("the withdraw route: 200 takes it back, 409 when nothing is queued, 400/404 on bad input", async () => {
+		const { POST } = await import("../app/api/chats/[id]/steer/withdraw/route.ts");
+		const call = (chat: string, body: unknown) => POST(
+			new Request("http://fixture/steer/withdraw", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) }),
+			{ params: Promise.resolve({ id: chat }) },
+		);
+		const chatId = chatStore.createChat("withdraw: route").id;
+		const live = queueAgent();
+		registerLiveAgent(chatId, live.agent as never);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_r1") as never), true);
+		assert.equal(steerLiveChat(chatId, steerMsg("steer_r2") as never), true);
+
+		assert.equal((await call("chat_missing", { id: "steer_r1" })).status, 404);
+		assert.equal((await call(chatId, "not json")).status, 400);
+		assert.equal((await call(chatId, {})).status, 400);
+		assert.equal((await call(chatId, { id: "steer_r1", holdRest: "yes" })).status, 400);
+		assert.equal(live.queue.length, 2, "refused requests take nothing");
+
+		const taken = await call(chatId, { id: "steer_r1", holdRest: true });
+		assert.equal(taken.status, 200);
+		assert.deepEqual(await taken.json(), { ok: true });
+		assert.deepEqual(live.queue.map((m) => m.id), ["steer_r2"]);
+		assert.equal(hasHeldUserSteers(chatId), true, "holdRest reached the registry");
+		assert.equal((await call(chatId, { id: "steer_r1" })).status, 409);
+		unregisterLiveAgent(chatId);
+		reconcileUserSteers(chatId, [steerMsg("steer_r2")] as never); // cleanup
 	});
 });

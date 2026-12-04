@@ -20,8 +20,10 @@ import { createExtractionPipeline, type ExtractionPipeline } from "../agent/suba
 import type { ModelRole } from "../../config.ts";
 import {
 	deliverJobResult,
+	hasHeldUserSteers,
 	noteSteersDurable,
 	reconcileUserSteers,
+	releaseHeldUserSteers,
 	registerLiveAgent,
 	restoreUncommittedAutomatic,
 	setJobRespawn,
@@ -900,6 +902,16 @@ export async function handleChatInput(
 		restoreAssistantRepairs(chatId);
 		registerLiveAgent(chatId, constructed, input.type !== "steers" && input.type !== "continue",
 			input.type === "steers" ? new Set(appends.map((message) => message.id)) : undefined);
+		// Send now (2026-12-05): the learner sent one queued message ahead of
+		// the others. Those stay queued: they join this run once its first
+		// reply has started, so the boundary ending that reply delivers them.
+		if (hasHeldUserSteers(chatId)) {
+			const stopWatching = constructed.subscribe((event) => {
+				if (event.type !== "message_start" || (event.message as { role?: string }).role !== "assistant") return;
+				stopWatching();
+				releaseHeldUserSteers(chatId, constructed);
+			});
+		}
 		// Debug recorder run marker (owner, 2026-10-04): correlates the
 		// JSONL event stream with the record's turns; no-op unless
 		// LH_PROVIDER_EVENTS=1.

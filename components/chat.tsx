@@ -12,7 +12,7 @@ import { findSurfaceBoundary } from "./plugin-surface-targets";
 import { scheduleOpeningSubmission } from "./plugin-submission-opening";
 import { activeProblemOccurrenceOf, applyAssist, buildAnswer, toClientQuestion, type PluginSubmission, type PluginSubmissionTarget, type QuestionData } from "@/src/core";
 import { validatePluginBuiltinSubmissionAnswer } from "@/src/core";
-import { visibleQueuedSteers } from "@/components/session-core";
+import { visibleQueuedSteers, type SteerQueueItem } from "@/components/session-core";
 import { SetupDialog } from "@/components/setup-dialog";
 import { Hint } from "@/components/ui/hint";
 import { cn } from "@/lib/utils";
@@ -357,7 +357,7 @@ export function Chat({
 	// (core/view.ts projectView); sends are ONE explicit input event each
 	// ({chatId, input} — the stash indirection died with the SDK), and the
 	// turn stream is the VERBATIM AgentEvent passthrough the server emits.
-	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, askAboutQuestion, adoptAsideDraft, questionAssist, status, streamingMessageId, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
+	const { canonicalMessages, reconciliation, reconcile, pluginQuestionAvailability, pluginQuestionDraft, pluginProblemAvailability, pluginProblemDraft, dismissPluginQuestion, readRecord, readStats, messages, nativeMessages, hasConfirmedConversation, contextTokens, send, continueIfOwed, steer, withdrawSteer, steerQueue, submitAnswer, dismissQuestion, dismissProblem, questionDraft, saveQuestionDraft, askAboutQuestion, adoptAsideDraft, questionAssist, status, streamingMessageId, evaluating, error, stop, clearError, resumeStream, setReattachSettled } =
 		useChatSession({ chatId, initialMessages, initialError, initiallyInFlight, asksDuringQuestion: kind === "teach" });
 
 	const controller = useOptionalInteractionLayers();
@@ -1804,6 +1804,21 @@ export function Chat({
 	 * flip consumes this flag to canonize the view onto the record. See the
 	 * settle effect and the turn-settled handler below. */
 	const settleAnnouncedRef = useRef(false);
+	/** SEND NOW's wait (owner spec 2026-12-05): the queued message taken
+	 * back from the server, held here while the interrupted turn settles —
+	 * a plain send before that would be refused as "already running".
+	 * `settled` flips on the turn-settled announcement (or the abort route's
+	 * honest "nothing was running"); the flush effect below sends once the
+	 * view is idle. One at a time. */
+	const sendNowRef = useRef<{ item: SteerQueueItem; settled: boolean } | null>(null);
+	const sendNowTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	const [sendNowSettled, setSendNowSettled] = useState(0);
+	const markSendNowSettled = useCallback(() => {
+		const waiting = sendNowRef.current;
+		if (!waiting || waiting.settled) return;
+		waiting.settled = true;
+		setSendNowSettled((n) => n + 1);
+	}, []);
 	useServerEvent("turn-started", (p) => {
 		// Known non-issue: beginTurn emits before registerTurn in the same
 		// synchronous request flow; a GET /stream inside that sub-ms window
@@ -1816,6 +1831,7 @@ export function Chat({
 	});
 	useServerEvent("turn-settled", (p) => {
 		if (p.chatId !== chatId) return;
+		markSendNowSettled();
 		if (localStreamRef.current) {
 			// Our own [DONE] path owns the BUSY settle — but not a no-op (fix B,
 			// 2026-10-02): the event is the record-durable guarantee (endTurn
@@ -1869,6 +1885,79 @@ export function Chat({
 		void prepareText();
 	};
 
+	/* THE QUEUE LINE'S ACTIONS (owner spec 2026-12-05). Both start by
+	 * taking the message back from the server (withdrawSteer); a message the
+	 * run already drained cannot be taken back and nothing happens — its
+	 * card is landing.
+	 *
+	 * EDIT: the words (and images) return to the composer, ahead of any
+	 * draft already there.
+	 *
+	 * SEND NOW: the running reply is interrupted — what it already wrote
+	 * stays, exactly as Stop leaves it — and the message goes out as a plain
+	 * send once that turn has settled. The other queued messages stay queued
+	 * (holdRest): the new turn's first reply boundary delivers them. A send
+	 * that does not go out puts the message back in the composer. */
+	const returnToComposer = (item: SteerQueueItem) => {
+		const draft = textRef.current;
+		// A refused send may already have restored it (the draftRef recovery).
+		if (draftRef.current === item.text) draftRef.current = null;
+		if (item.text && draft.trim() !== item.text) applyText(draft.trim() ? `${item.text}
+
+${draft}` : item.text);
+		if (item.images?.length) composerImages.replace([...item.images.map(draftImage), ...composerImages.read()]);
+		composerInputRef.current?.focus();
+	};
+	const editQueuedSteer = (id: string) => {
+		void withdrawSteer(id).then((item) => { if (item) returnToComposer(item); });
+	};
+	const deliverSendNow = (item: SteerQueueItem) => {
+		void prepareText(item.text, undefined, undefined, (item.images ?? []).map(draftImage))
+			.then((sent) => { if (!sent) returnToComposer(item); }, () => returnToComposer(item));
+	};
+	const deliverSendNowRef = useRef(deliverSendNow);
+	deliverSendNowRef.current = deliverSendNow;
+	const returnToComposerRef = useRef(returnToComposer);
+	returnToComposerRef.current = returnToComposer;
+	const sendQueuedSteerNow = (id: string) => {
+		if (sendNowRef.current) return;
+		void withdrawSteer(id, true).then((item) => {
+			if (!item) return;
+			if (!busyRef.current) { deliverSendNow(item); return; }
+			if (sendNowRef.current) { returnToComposer(item); return; }
+			sendNowRef.current = { item, settled: false };
+			// The settle announcement normally arrives well under a second. If
+			// it never does (the events channel is down), his words go back to
+			// the composer instead of waiting forever.
+			sendNowTimerRef.current = setTimeout(() => {
+				const waiting = sendNowRef.current;
+				if (!waiting || waiting.item !== item) return;
+				sendNowRef.current = null;
+				returnToComposerRef.current(item);
+			}, 15_000);
+			if (localStreamRef.current) stop();
+			void fetch("/api/activity/abort", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ kind: "turn", id: chatId }),
+			}).then((res) => {
+				// 409 not_running: the turn settled on its own first.
+				if (res.status === 409) markSendNowSettled();
+			}).catch(() => {
+				/* transient — the settle announcement or the timeout decides */
+			});
+		});
+	};
+	// The flush: the interrupted turn is durable and no view owns a stream.
+	useEffect(() => {
+		const waiting = sendNowRef.current;
+		if (!waiting?.settled || busy) return;
+		sendNowRef.current = null;
+		clearTimeout(sendNowTimerRef.current);
+		deliverSendNowRef.current(waiting.item);
+	}, [busy, sendNowSettled]);
+	useEffect(() => () => clearTimeout(sendNowTimerRef.current), []);
+
 	/* STEER VS SEND (owner arc 2026-10-03): a send while a turn runs steers
 	 * it — the quiet queue + the live agent's steering rail; the turn's own
 	 * stream lands the card when pi drains it. The branch is BUSY, not
@@ -1895,7 +1984,7 @@ export function Chat({
 			sessionId: chatId, kind: kind === "practice" ? "practice" : "teaching", title: titleText,
 			messages: nativeMessages, transcript: messages, status, reconciliation, busy, compacting,
 			phase: kind === "practice" ? "practice" : phases.at(-1) ?? "probe", contextTokens,
-			queuedSteers: visibleQueuedSteers(steerQueue, nativeMessages), composer: { text: textRef.current },
+			queuedSteers: visibleQueuedSteers(steerQueue, nativeMessages).map(({ id, text }) => ({ id, text })), composer: { text: textRef.current },
 			input: readViewInput(),
 		};
 	}) : undefined;
@@ -2436,6 +2525,10 @@ export function Chat({
 					dictationCancel={dictation.cancel}
 					dictationActive={dictation.active}
 					queuedSteers={visibleQueuedSteers(steerQueue, nativeMessages)}
+					// The line's actions need the plain composer (a question
+					// owning the dock leaves the lines read-only).
+					onEditQueuedSteer={sendAllowed ? editQueuedSteer : undefined}
+					onSendQueuedSteerNow={sendAllowed ? sendQueuedSteerNow : undefined}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -2826,6 +2919,8 @@ export function DockOverlay({
 	dictationActive = false,
 	setupCta,
 	queuedSteers,
+	onEditQueuedSteer,
+	onSendQueuedSteerNow,
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -2905,6 +3000,10 @@ export function DockOverlay({
 	/** The queued-steer indicator's lines (composer steering, 2026-10-03):
 	 *  already filtered by visibleQueuedSteers — only undrained steers. */
 	queuedSteers: QueuedSteerLine[];
+	/** The line's Edit and Send now (2026-12-05); absent while the plain
+	 *  composer is not usable — the lines are then read-only. */
+	onEditQueuedSteer?: (id: string) => void;
+	onSendQueuedSteerNow?: (id: string) => void;
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
@@ -3411,7 +3510,7 @@ export function DockOverlay({
 					    one-liners above the shell - right-aligned to where its corner
 					    rounding starts, truncated, no background, no container. A
 					    line dies when its card lands (visibleQueuedSteers). */}
-					<QueuedSteersBody steers={queuedSteers} />
+					<QueuedSteersBody steers={queuedSteers} onEdit={onEditQueuedSteer} onSendNow={onSendQueuedSteerNow} />
 					{/* Question attachments, inline (owner 2026-12-02): when the flank
 					    is too narrow for them, they sit above the card instead. */}
 					{pending && attachmentSide && expanded && !attachmentsFit && (

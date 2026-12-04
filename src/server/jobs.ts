@@ -290,7 +290,8 @@ function handOffEligible(chatId: string, agent: Agent): void {
 	const userQueue = state().userSteers.get(chatId);
 	if (userQueue && userQueue.length > 0) {
 		for (const entry of userQueue) {
-			if (entry.handedTo !== agent) {
+			// A held steer waits out the run's first reply (releaseHeldUserSteers).
+			if (!entry.held && entry.handedTo !== agent) {
 				agent.steer(entry.message);
 				entry.handedTo = agent;
 			}
@@ -320,6 +321,10 @@ export function registerLiveAgent(chatId: string, agent: Agent, allowDeferred = 
 export interface UserSteerEntry {
 	message: LhMessage;
 	handedTo?: Agent;
+	/** Kept out of the next run's start poll: it stays queued behind a
+	 *  message the learner sent ahead of it (withdrawUserSteer's holdRest),
+	 *  and joins that run once its first reply has started. */
+	held?: boolean;
 }
 
 /** Async composer admission keeps the live agent private. Future chat settings
@@ -358,6 +363,59 @@ export function steerLiveChat(chatId: string, message: LhMessage): boolean {
 	return true;
 }
 
+/**
+ * Take a queued learner steer back before a run drains it (the queue
+ * line's Edit and Send now). False when there is nothing to take back: the
+ * live run already drained it and its card is on the way to the transcript,
+ * or the id was never parked here.
+ *
+ * pi's queue has no single removal, so the live agent's steering queue is
+ * cleared and every other queued message goes back in its original order.
+ *
+ * `holdRest` (Send now): the chat's other parked steers stay queued behind
+ * the message being sent ahead of them. They skip the next run's start
+ * poll and are delivered at its first reply boundary.
+ */
+export function withdrawUserSteer(chatId: string, steerId: string, holdRest = false): boolean {
+	const s = state();
+	const q = s.userSteers.get(chatId);
+	const entry = q?.find((e) => e.message.id === steerId);
+	if (!q || !entry) return false;
+	const agent = s.liveAgents.get(chatId);
+	if (agent && entry.handedTo === agent) {
+		const queued = agent.peekQueuedMessages();
+		if (!queued.some((message) => (message as { id?: string }).id === steerId)) return false;
+		agent.clearSteeringQueue();
+		for (const message of queued) {
+			if ((message as { id?: string }).id !== steerId) agent.steer(message);
+		}
+	}
+	const kept = q.filter((e) => e !== entry);
+	if (holdRest) for (const e of kept) e.held = true;
+	if (kept.length === 0) s.userSteers.delete(chatId);
+	else s.userSteers.set(chatId, kept);
+	return true;
+}
+
+/** Whether the chat has steers waiting out the next run's first reply. */
+export function hasHeldUserSteers(chatId: string): boolean {
+	return (state().userSteers.get(chatId) ?? []).some((entry) => entry.held);
+}
+
+/** The run's first reply has started: held steers join its steering queue
+ *  and are drained at the boundary that ends this reply. */
+export function releaseHeldUserSteers(chatId: string, agent: Agent): void {
+	if (state().liveAgents.get(chatId) !== agent) return;
+	for (const entry of state().userSteers.get(chatId) ?? []) {
+		if (!entry.held) continue;
+		entry.held = false;
+		if (entry.handedTo !== agent) {
+			agent.steer(entry.message);
+			entry.handedTo = agent;
+		}
+	}
+}
+
 /** TURN SETTLEMENT RECONCILIATION for user steers: delivered ids drop
  *  (the record holds them); undelivered stay parked for the next run.
  *  Memory-only by design (same tradeoff as job markers): a server
@@ -389,7 +447,7 @@ export function restoreUncommittedAutomatic(chatId: string, agent: Agent, automa
 	}
 	agent.clearSteeringQueue();
 	for (const entry of s.userSteers.get(chatId) ?? []) {
-		if (!retainedIds.has(entry.message.id)) { agent.steer(entry.message); entry.handedTo = agent; }
+		if (!entry.held && !retainedIds.has(entry.message.id)) { agent.steer(entry.message); entry.handedTo = agent; }
 	}
 }
 
