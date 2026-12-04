@@ -185,6 +185,10 @@ const DOCK = "mx-auto w-full max-w-[46rem] px-4";
 // mounted while the question owns the band so widening fades it back.
 const MARGIN_GAP = 16;
 const MARGIN_MIN_W = 220;
+/** The flanks end this far above the block's bottom edge (their `bottom-5`). */
+const FLANK_BOTTOM = 20;
+/** The most of the window's height the band may take to show a flank figure whole. */
+const FIGURE_BAND_MAX_VH = 60;
 // The dock overlay's gradient band (h-24) — part of the reserved tail.
 const GRADIENT_H = 96;
 // Claude interface style: a shorter fade, so less space sits above the dock.
@@ -3235,10 +3239,13 @@ export function DockOverlay({
 	// tracked live: images load late and scale with the flank.
 	const attachmentFlankRef = useRef<HTMLDivElement>(null);
 	const [figuresW, setFiguresW] = useState(0);
+	// The height the flank figures need unscaled (QuestionAttachmentList reports it).
+	const [figuresH, setFiguresH] = useState(0);
+	const reportFiguresH = useCallback((height: number) => setFiguresH(Math.ceil(height)), []);
 	const attachmentFlankKey = pending && attachmentSide ? pending.toolCallId : null;
 	useIsoLayoutEffect(() => {
 		const list = attachmentFlankRef.current?.firstElementChild;
-		if (!(list instanceof HTMLElement)) { setFiguresW(0); return; }
+		if (!(list instanceof HTMLElement)) { setFiguresW(0); setFiguresH(0); return; }
 		const measure = () => setFiguresW(Math.round(list.offsetWidth));
 		measure();
 		const ro = new ResizeObserver(measure);
@@ -3263,6 +3270,16 @@ export function DockOverlay({
 	const pairShift = sideBySide ? -flankDir * Math.max(0, wideFlankW - figuresW) / 2 : 0;
 	const dockShift = flankShift + pairShift;
 	const attachmentsFit = sideBySide || flankFits;
+	// THE FIGURE BAND (owner, 2026-12-05): a flank figure is shown whole, not
+	// scrolled. The flank used to be as tall as the block (the card and its
+	// stats row), so a figure taller than the card scrolled. The band around
+	// the block now grows to the figures' height, up to FIGURE_BAND_MAX_VH of
+	// the window; the card stays at its bottom. Figures taller than that are
+	// scaled down by the list itself. A folded question gives the height back.
+	const figureBandH = pending && attachmentSide && expanded && attachmentsFit && figuresH > 0 ? figuresH + FLANK_BOTTOM : 0;
+	const figureBandRef = useRef(0);
+	figureBandRef.current = figureBandH;
+	const bandRef = useRef<HTMLDivElement>(null);
 	const dockRef = useRef<HTMLDivElement>(null);
 	const widthMorphRef = useRef<ReturnType<typeof createDockWidthMorph> | null>(null);
 	if (!widthMorphRef.current) widthMorphRef.current = createDockWidthMorph();
@@ -3273,7 +3290,10 @@ export function DockOverlay({
 	// learner back to the bottom. Composer mode may give space back.
 	const reserveRef = useRef(0);
 	const offer = useCallback((blockH: number) => {
-		const next = blockH + gradientH;
+		// The figure band is flow space too: the transcript clears whichever
+		// is taller, the block or the band (its CSS min-height, in px).
+		const band = figureBandRef.current > 0 ? Math.min(figureBandRef.current, window.innerHeight * FIGURE_BAND_MAX_VH / 100) : 0;
+		const next = Math.max(blockH, band) + gradientH;
 		if (next <= reserveRef.current + 0.5 && pendingRef.current) return;
 		// Stamp growth at the source, including child-only field resizes, so
 		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
@@ -3340,7 +3360,8 @@ export function DockOverlay({
 	// own edge chaining; only when nothing under the cursor can take the
 	// delta do we forward it to the transcript.
 	useEffect(() => {
-		const root = blockRef.current;
+		// The band, not the block: the flank figures sit in the band.
+		const root = bandRef.current;
 		const el = scrollRef.current;
 		if (!root || !el) return;
 		const onWheel = (e: WheelEvent) => forwardDockWheel(e, root, el);
@@ -3452,6 +3473,12 @@ export function DockOverlay({
 		const b = blockRef.current;
 		if (b) offer(b.getBoundingClientRect().height);
 	};
+	// The band changing height resizes nothing the dock's observers watch:
+	// offer the reserve here. Mid-morph heights are never offered; the morph's
+	// finish measures again.
+	useIsoLayoutEffect(() => {
+		if (figureBandH > 0 && shellRef.current?.getAnimations().length === 0 && !widthMorphRef.current?.animating()) measureBlock();
+	}, [figureBandH]);
 
 	// The opening variant of a session appears instantly — the fade/rise is
 	// reserved for mid-session transitions.
@@ -3494,6 +3521,15 @@ export function DockOverlay({
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
 			<div style={{ height: gradientH }} className="bg-gradient-to-t from-background via-background/85 to-transparent" />
+			{/* The figure band: as tall as the block, or taller to show a flank
+			    figure whole (figureBandH). The block stays at its bottom. */}
+			<div
+				ref={bandRef}
+				data-testid="dock-band"
+				data-figure-band={figureBandH || undefined}
+				style={{ minHeight: figureBandH > 0 ? `min(${figureBandH}px, ${FIGURE_BAND_MAX_VH}vh)` : 0 }}
+				className="relative flex flex-col justify-end bg-background transition-[min-height] duration-300 ease-out"
+			>
 			<div ref={blockRef} className="relative bg-background pb-5">
 				<div ref={dockRef} data-dock-width={adaptedW ?? undefined} data-dock-side={sideBySide ? (attachmentSide === "left" ? "right" : "left") : undefined}
 					// relative z-[1]: `translate` makes the dock a stacking context,
@@ -3653,26 +3689,9 @@ export function DockOverlay({
 				    question names (left by default), mirroring the plan marginalia's
 				    geometry and fade. On the right they take the plan's place — the
 				    plan hides for that question (the top-bar chip still opens it). */}
-				{pending && attachmentSide && (
-					<div
-						data-testid="question-attachments-flank"
-						data-side={attachmentSide}
-						ref={attachmentFlankRef}
-						// flankShift: the box reaches the card's far-side position
-						// (side by side); pairShift then centres it with the card.
-						style={{
-							...(attachmentSide === "left"
-								? { right: `calc(50% + ${dockW / 2 + MARGIN_GAP - flankShift}px)` }
-								: { left: `calc(50% + ${dockW / 2 + MARGIN_GAP + flankShift}px)` }),
-							translate: `${pairShift}px`,
-						}}
-						className={`absolute bottom-5 top-0 flex flex-col justify-end transition-[filter,opacity,left,right,translate] duration-300 ease-out ${
-							attachmentSide === "left" ? "left-4 items-end" : "right-4 items-start"
-						} ${attachmentsFit ? "pointer-events-auto opacity-100 blur-0" : "pointer-events-none opacity-0 blur-md"}`}
-					>
-						<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="flank" />
-					</div>
-				)}
+				{/* (The attachments flank itself is the band's child, after this
+				    block: it spans the band's height, which a tall figure raises
+				    above the block.) */}
 				{/* Hide to the right (owner, 2026-12-04): hovering the plan shows a
 				    corner button that tucks it away; the same corner then holds the
 				    button that brings it back. The flank itself takes no pointer
@@ -3723,6 +3742,28 @@ export function DockOverlay({
 						</div>
 					);
 				})()}
+			</div>
+			{pending && attachmentSide && (
+				<div
+					data-testid="question-attachments-flank"
+					data-side={attachmentSide}
+					ref={attachmentFlankRef}
+					// flankShift: the box reaches the card's far-side position
+					// (side by side); pairShift then centres it with the card.
+					style={{
+						...(attachmentSide === "left"
+							? { right: `calc(50% + ${dockW / 2 + MARGIN_GAP - flankShift}px)` }
+							: { left: `calc(50% + ${dockW / 2 + MARGIN_GAP + flankShift}px)` }),
+						translate: `${pairShift}px`,
+					}}
+					// top-0 of the BAND: the figures get its whole height.
+					className={`absolute bottom-5 top-0 flex flex-col justify-end transition-[filter,opacity,left,right,translate] duration-300 ease-out ${
+						attachmentSide === "left" ? "left-4 items-end" : "right-4 items-start"
+					} ${attachmentsFit ? "pointer-events-auto opacity-100 blur-0" : "pointer-events-none opacity-0 blur-md"}`}
+				>
+					<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="flank" onNaturalHeight={reportFiguresH} />
+				</div>
+			)}
 			</div>
 		</div>
 	);

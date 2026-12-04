@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type RefObject } from "react";
 import { ToolContentResponse } from "@/components/ai-elements/message";
 import { JobsContext } from "@/components/jobs-context";
 import { useSessionMermaid } from "@/components/session-overlay";
@@ -52,11 +52,73 @@ export function hasQuestionAttachments(input: unknown): boolean {
 	return readQuestionAttachments(input).attachments.length > 0;
 }
 
+/** A figure the flank may scale: an image or a diagram's root svg, not an
+ *  icon-sized one and not a piece of a typeset formula. */
+const FLANK_FIGURE_MIN_PX = 40;
+const FLANK_FIT_MARK = "data-flank-fit";
+
+function flankFigures(list: HTMLElement): HTMLElement[] {
+	return [...list.querySelectorAll<HTMLElement>("img, svg")].filter((el) => !el.parentElement?.closest("svg") && !el.closest(".katex"));
+}
+
+/** Fit the flank list into its box without scrolling (owner, 2026-12-05: a
+ *  figure is shown whole). Returns the list's natural height: what it needs
+ *  at this width with every figure at the size its width allows. The band
+ *  beside the question grows to that (DockOverlay); only when the band has
+ *  reached its cap is the list still taller than its box, and then the
+ *  figures are scaled down together by what is missing. Text keeps its
+ *  size, so text that does not fit on its own still scrolls. */
+export function fitFlankFigures(list: HTMLElement): number {
+	const figures = flankFigures(list);
+	for (const figure of figures) {
+		if (!figure.hasAttribute(FLANK_FIT_MARK)) continue;
+		figure.style.removeProperty("width");
+		figure.removeAttribute(FLANK_FIT_MARK);
+	}
+	const natural = list.scrollHeight;
+	const missing = natural - list.clientHeight;
+	if (missing <= 1) return natural;
+	const sized = figures.map((figure) => ({ figure, rect: figure.getBoundingClientRect() })).filter(({ rect }) => rect.height >= FLANK_FIGURE_MIN_PX);
+	const total = sized.reduce((sum, { rect }) => sum + rect.height, 0);
+	// One pixel spare: sub-pixel heights must not leave a scrollbar behind.
+	const target = total - missing - 1;
+	if (target <= 0) return natural;
+	for (const { figure, rect } of sized) {
+		// Width drives both kinds: their height follows it (h-auto / viewBox).
+		figure.style.width = `${rect.width * target / total}px`;
+		figure.setAttribute(FLANK_FIT_MARK, "");
+	}
+	return natural;
+}
+
+/** Keep the flank list fitted while its box or its content changes (the
+ *  band resizing, images loading, a diagram finishing its render). */
+function useFlankFit(listRef: RefObject<HTMLDivElement | null>, enabled: boolean, onNaturalHeight: ((height: number) => void) | undefined) {
+	const report = useRef(onNaturalHeight);
+	report.current = onNaturalHeight;
+	useEffect(() => {
+		const list = listRef.current;
+		if (!enabled || !list) return;
+		const fit = () => report.current?.(fitFlankFigures(list));
+		fit();
+		// Re-fitting ends where it started (same natural sizes, same widths),
+		// so the observer settles after one extra pass.
+		const observer = new ResizeObserver(fit);
+		// The flank too: a list holding scaled-down figures keeps its size when
+		// the flank gets room again (the question unfolding, the window growing).
+		if (list.parentElement) observer.observe(list.parentElement);
+		observer.observe(list);
+		for (const child of list.children) observer.observe(child);
+		return () => observer.disconnect();
+	}, [listRef, enabled]);
+}
+
 export function QuestionAttachmentList({
 	toolCallId,
 	input,
 	variant,
 	sourceMessageId,
+	onNaturalHeight,
 }: {
 	toolCallId: string;
 	input: unknown;
@@ -65,15 +127,20 @@ export function QuestionAttachmentList({
 	variant: "flank" | "inline" | "answered";
 	/** The answered card only: the material becomes citable text of this tutor message. */
 	sourceMessageId?: string;
+	/** The flank only: the height the list needs to show everything unscaled. */
+	onNaturalHeight?: (height: number) => void;
 }) {
 	const { attachments } = readQuestionAttachments(input);
 	const records = useContext(QuestionAttachmentRecordsContext);
+	const listRef = useRef<HTMLDivElement>(null);
+	useFlankFit(listRef, variant === "flank" && attachments.length > 0, onNaturalHeight);
 	if (attachments.length === 0) return null;
 	const resolved = records[toolCallId] ?? [];
 	const figureClass =
 		variant === "flank" ? "max-h-[60vh]" : variant === "inline" ? "max-h-[33vh]" : "max-h-[50vh]";
 	return (
 		<div
+			ref={listRef}
 			data-testid={`question-attachments-${variant}`}
 			data-source-message-id={sourceMessageId}
 			className={
@@ -81,6 +148,7 @@ export function QuestionAttachmentList({
 					// max-w-full: the flank aligns items to one edge, so without a
 					// cap the list takes the figure's natural width and spills past
 					// the flank (under the sidebar); capped, the figure scales down.
+					// overflow-y-auto: only for text too long to fit (fitFlankFigures).
 					? "flex max-h-full min-w-0 max-w-full flex-col gap-3 overflow-y-auto"
 					: variant === "inline"
 						? "mb-2 flex max-h-[33vh] flex-col gap-3 overflow-y-auto rounded-2xl border bg-card/60 p-3"
