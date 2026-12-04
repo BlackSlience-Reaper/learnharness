@@ -27,6 +27,15 @@ Expanded Session stats shows these rows under **Total cost**. The two ratios cou
 
 Below these rows, **Models** lists one row per model with the dollars of every call that model served in this session (conversation turns, title, grading, teaching-assistant checks, compaction, keep-warm pings), in the order the session first used each. A Claude Code call counts under the same model on the Anthropic provider, and a server-side fallback's calls under the fallback model. The rows add up to **Total cost**; a model with no priced turn shows `—`, and a plan model shows its plan's name. Individual turns are not listed.
 
+### What keeps the ratios up
+
+A request reads the cache only for a prefix an earlier request wrote, and only when that earlier request's end is a content-block boundary of the new one. Two places arrange their requests for this:
+
+- **Claude Code replays.** When no held CLI process can continue a turn, the conversation is replayed as text, divided where the session's earlier replays ended, so it reads what they wrote ([details](claude-code.md#questions-reuse-and-cancellation)).
+- **Teaching-assistant checks.** A check's prompt is the previous check's whole prompt plus the conversation since and the turn to check, sent as two text blocks divided where the previous prompt ends. It continues that way while the previous check wrote to the cache less than 90% of the cache lifetime ago (54 minutes after one-hour writes, four and a half otherwise), the turn to check comes after everything the previous prompt covered, and the prompt stays within 80,000 tokens or half the assistant model's context window, whichever is less. Otherwise the check starts from a fresh prompt (the last 8,000 tokens of conversation and the turn), as does the first check after the app restarts: the previous prompt is kept in memory only. A late render-failure report looks at an already checked turn again and so also starts fresh. See [`buildAssistantCheckRequest`](../src/core/assistant-check.ts).
+
+Title and grading calls are single requests whose prompts are written once and not read again.
+
 ## Prompt-cache retention
 
 Under **Settings → Agent → Models → Show advanced settings**, each Strong/Cheap/Vision slot has a **Cache** dropdown. Hiding advanced settings does not reset it.
@@ -126,7 +135,7 @@ synthetic summary and saved usage; it does not measure real provider input.
 
 ### Implementation references
 
-Implementation: [`server/compaction.ts`](../src/server/compaction.ts), [`context-usage.ts`](../src/core/context-usage.ts), [`server/pricing.ts`](../src/server/pricing.ts). Regressions: `compaction-native-parity`, `context-usage`, `pricing-native-parity`, `subscription-usage`, `session-cache-hit-rate`, `cache-expiry`, `stats-cache-interaction` and `cache-keep-warm` under `tests/`, plus CLI/custom-provider suites.
+Implementation: [`server/compaction.ts`](../src/server/compaction.ts), [`context-usage.ts`](../src/core/context-usage.ts), [`server/pricing.ts`](../src/server/pricing.ts). Regressions: `compaction-native-parity`, `context-usage`, `pricing-native-parity`, `subscription-usage`, `session-cache-hit-rate`, `cache-expiry`, `stats-cache-interaction`, `cache-keep-warm`, `claude-code-replay-cuts` and `assistant-check-continuation` under `tests/`, plus CLI/custom-provider suites.
 
 ## Upstream attribution
 

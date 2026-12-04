@@ -1622,3 +1622,35 @@ for (const sharedIdentity of [false, true]) test(`two concurrent stream owners k
 	assert.equal(one.calls.length, 1);
 	assert.equal(two.calls.length, 1);
 });
+
+test("a fresh process replays the session's text divided where its earlier replays ended; another session's ends are not used", async (t) => {
+	const stdinFile = join(mkdtempSync(join(tmpdir(), "claude-code-stdin-")), "stdin.jsonl");
+	t.after(() => rmSync(dirname(stdinFile), { recursive: true, force: true }));
+	const { runClaude } = createFakeRun(t, readFixtureLines("text.jsonl"), { FAKE_CLAUDE_STDIN: stdinFile });
+	const streamFunction = createClaudeCodeStreamFunction(runClaude);
+	const sentBlocks = (): { type: string; text: string }[] => {
+		const line = readFileSync(stdinFile, "utf8").trim().split("\n").map((entry) => JSON.parse(entry)).find((entry) => entry.type === "user");
+		return line.message.content;
+	};
+	const textOf = (blocks: { text: string }[]) => blocks.map((block) => block.text).join("");
+	const more: Message = { role: "user", content: "more", timestamp: 0 };
+	const again: Message = { role: "user", content: "again", timestamp: 0 };
+
+	// Each reply ends its turn, so every request starts a process and replays.
+	const first = await runTurn(streamFunction, [HI]);
+	assert.deepEqual(sentBlocks(), [{ type: "text", text: "hi" }]);
+	const second = await runTurn(streamFunction, [HI, first, more]);
+	const secondBlocks = sentBlocks();
+	assert.equal(textOf(secondBlocks), "[user]\nhi\n\n[assistant]\nhello there\n\n[user]\nmore");
+	const third = await runTurn(streamFunction, [HI, first, more, second, again]);
+	const thirdBlocks = sentBlocks();
+	assert.equal(textOf(thirdBlocks), "[user]\nhi\n\n[assistant]\nhello there\n\n[user]\nmore\n\n[assistant]\nhello there\n\n[user]\nagain");
+	assert.equal(getText(third), "hello there");
+	const boundaries = thirdBlocks.map((_, index) => textOf(thirdBlocks.slice(0, index + 1)));
+	assert.ok(boundaries.includes(textOf(secondBlocks)), "the second request's whole text ends on a block boundary of the third");
+	assert.equal(thirdBlocks.at(-1)!.text, "\n\n[assistant]\nhello there\n\n[user]\nagain");
+
+	// The same conversation under another session id has no earlier replay to continue.
+	await runTurn(streamFunction, [HI, first, more, second, again], { sessionId: "another-chat" });
+	assert.deepEqual(sentBlocks(), [{ type: "text", text: textOf(thirdBlocks) }]);
+});

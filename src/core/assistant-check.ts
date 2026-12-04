@@ -346,6 +346,14 @@ function indent(text: string): string {
 	return text.split("\n").map((line) => `   ${line}`).join("\n");
 }
 
+const SECTION_BREAK = "\n\n---\n\n";
+const RENDER_ONLY_SCOPE = "Scope of this check: the render failures listed above only. The rest of the turn has already been checked; report nothing else.";
+
+function failureList(failures: readonly RenderFailure[]): string {
+	return failures.length === 0 ? "None recorded." : failures.map((failure, index) =>
+		`${index + 1}. ${failureLabel(failure)} failed to render.\n   Error shown to the learner: ${failure.error}\n   Source:\n${indent(failure.source)}`).join("\n\n");
+}
+
 /** The user prompt of one check. `renderOnly`: a failure reported after the
  *  turn was already checked, so only the failures are in scope. */
 export function assistantCheckPrompt(input: {
@@ -355,15 +363,137 @@ export function assistantCheckPrompt(input: {
 	failures: readonly RenderFailure[];
 	renderOnly?: boolean;
 }): string {
-	const failures = input.failures.length === 0 ? "None recorded." : input.failures.map((failure, index) =>
-		`${index + 1}. ${failureLabel(failure)} failed to render.\n   Error shown to the learner: ${failure.error}\n   Source:\n${indent(failure.source)}`).join("\n\n");
 	return [
 		`Session kind: ${KIND_LINE[input.kind ?? "teach"]}`,
 		`Earlier conversation (context only):\n\n${input.earlier || "(none)"}`,
 		`The teacher's latest turn (check this):\n\n${input.turn || "(nothing shown)"}`,
-		`Render failures recorded for this turn:\n\n${failures}`,
-		...(input.renderOnly ? ["Scope of this check: the render failures listed above only. The rest of the turn has already been checked; report nothing else."] : []),
-	].join("\n\n---\n\n");
+		`Render failures recorded for this turn:\n\n${failureList(input.failures)}`,
+		...(input.renderOnly ? [RENDER_ONLY_SCOPE] : []),
+	].join(SECTION_BREAK);
+}
+
+// ─── continuing the previous check's prompt ──────────────────────────────────
+//
+// A check's prompt is written to the provider's prompt cache and a fresh one
+// is never read again. A prompt that starts with the previous check's whole
+// text reads that text from the cache and writes only what was added, so a
+// later check appends to the previous prompt for as long as that is possible.
+
+/** Past this many tokens a check starts from a fresh prompt again. */
+export const ASSISTANT_PROMPT_BUDGET_TOKENS = 80_000;
+
+/** The prompt may fill at most half of the assistant model's context window. */
+export function assistantPromptBudget(contextWindow: number | undefined): number {
+	return contextWindow !== undefined && Number.isFinite(contextWindow) && contextWindow > 0
+		? Math.min(ASSISTANT_PROMPT_BUDGET_TOKENS, Math.floor(contextWindow / 2))
+		: ASSISTANT_PROMPT_BUDGET_TOKENS;
+}
+
+/** The last of the checked messages in record order: where a prompt built
+ *  for them ends. Null when none is in the record. */
+export function lastCheckedId(messages: readonly LhMessage[], checkedIds: ReadonlySet<string>): string | null {
+	for (let i = messages.length - 1; i >= 0; i--) if (checkedIds.has(messages[i]!.id)) return messages[i]!.id;
+	return null;
+}
+
+/** What to add after a prompt that ended at message `afterId`: the
+ *  conversation since, and the turn to check. Null when the prompt cannot be
+ *  continued: that message is gone, or a message to check is not after it. */
+export function serializeContinuation(
+	messages: readonly LhMessage[],
+	checkedIds: ReadonlySet<string>,
+	afterId: string,
+): { between: string; turn: string } | null {
+	const after = messages.findIndex((message) => message.id === afterId);
+	const first = messages.findIndex((message) => checkedIds.has(message.id));
+	if (after === -1 || first === -1 || first <= after) return null;
+	const failed = failedOutputCallIds(messages);
+	const recap = recapTextBlocks(messages, failed);
+	const between: string[] = [];
+	const turn: string[] = [];
+	for (const [index, message] of messages.entries()) {
+		if (index <= after) continue;
+		const checked = checkedIds.has(message.id);
+		if (!checked && index > first) continue; // later than the checked turn
+		const text = segment(message, checked, failed, recap.get(message.id));
+		if (text) (checked ? turn : between).push(text);
+	}
+	return { between: between.join("\n\n"), turn: turn.join("\n\n") };
+}
+
+/** The sections a check adds after the previous check's prompt, starting
+ *  with the break that separates them from it. */
+export function assistantCheckContinuation(input: {
+	between: string;
+	turn: string;
+	failures: readonly RenderFailure[];
+	renderOnly?: boolean;
+}): string {
+	return [
+		"",
+		`The check above is done. The conversation went on (context only):\n\n${input.between || "(nothing in between)"}`,
+		`The teacher's next turn (check this):\n\n${input.turn || "(nothing shown)"}`,
+		`Render failures recorded for this turn:\n\n${failureList(input.failures)}`,
+		...(input.renderOnly ? [RENDER_ONLY_SCOPE] : []),
+	].join(SECTION_BREAK);
+}
+
+export const ASSISTANT_CACHE_SHORT_MS = 5 * 60_000;
+export const ASSISTANT_CACHE_LONG_MS = 60 * 60_000;
+/** A prompt is continued only this far into its cache lifetime (as keep-warm pings are timed). */
+export const ASSISTANT_CACHE_SAFE_SHARE = 0.9;
+
+/** How long the provider keeps what a check's calls wrote to the prompt
+ *  cache: an hour when every write was a one-hour write, five minutes
+ *  otherwise. Null when nothing was written (no cache to continue from). */
+export function assistantCacheLifetime(steps: ReadonlyArray<{ cacheWriteTokens?: number; cacheWrite1hTokens?: number }>): number | null {
+	const writes = steps.filter((step) => (step.cacheWriteTokens ?? 0) > 0);
+	if (writes.length === 0) return null;
+	return writes.every((step) => step.cacheWrite1hTokens === step.cacheWriteTokens) ? ASSISTANT_CACHE_LONG_MS : ASSISTANT_CACHE_SHORT_MS;
+}
+
+/** The previous check's prompt, as the next check may continue it. */
+export interface AssistantPromptBase {
+	text: string;
+	/** The last message that prompt covered. */
+	lastId: string;
+	/** When its request went out (ms). */
+	sentAt: number;
+	lifetimeMs: number;
+}
+
+/** One check's prompt. `cachedPrefixLength`: the prompt starts with the
+ *  previous check's prompt, which is that many characters long. */
+export interface AssistantCheckRequest {
+	prompt: string;
+	cachedPrefixLength?: number;
+}
+
+/** Build a check's prompt: the previous prompt plus what is new while the
+ *  provider still caches that prompt, every message to check comes after it
+ *  and the result fits `budgetTokens`; a fresh prompt otherwise. */
+export function buildAssistantCheckRequest(input: {
+	kind: ChatKind | undefined;
+	messages: readonly LhMessage[];
+	checkedIds: ReadonlySet<string>;
+	failures: readonly RenderFailure[];
+	renderOnly?: boolean;
+	base?: AssistantPromptBase;
+	now: number;
+	budgetTokens?: number;
+}): AssistantCheckRequest {
+	const { base } = input;
+	if (base && input.now >= base.sentAt && input.now - base.sentAt < base.lifetimeMs * ASSISTANT_CACHE_SAFE_SHARE) {
+		const continuation = serializeContinuation(input.messages, input.checkedIds, base.lastId);
+		if (continuation) {
+			const added = assistantCheckContinuation({ ...continuation, failures: input.failures, renderOnly: input.renderOnly });
+			if (memoryTokens(base.text) + memoryTokens(added) <= (input.budgetTokens ?? ASSISTANT_PROMPT_BUDGET_TOKENS)) {
+				return { prompt: base.text + added, cachedPrefixLength: base.text.length };
+			}
+		}
+	}
+	const { earlier, turn } = serializeForAssistant(input.messages, input.checkedIds);
+	return { prompt: assistantCheckPrompt({ kind: input.kind, earlier, turn, failures: input.failures, renderOnly: input.renderOnly }) };
 }
 
 // ─── the note to the teacher ─────────────────────────────────────────────────

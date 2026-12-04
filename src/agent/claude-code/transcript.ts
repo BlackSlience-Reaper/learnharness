@@ -48,21 +48,37 @@ function getReplayParts(message: Message): ReplayPart[] {
 	}
 }
 
-function toContentBlocks(parts: ReplayPart[]): ClaudeContentBlock[] {
+/** The replay as content blocks: text runs joined by blank lines, images between them.
+ *  `cuts` are message counts: a text run is also divided before the message at each count, and
+ *  the block after the division starts with the blank line the run would have had there, so the
+ *  blocks read together are the same text with or without cuts. A prompt-cache read needs the
+ *  earlier request's end to be a block boundary of the new one (how the same text is divided
+ *  into blocks does not matter), so a cut where an earlier replay ended lets this replay read
+ *  what that one wrote. */
+function toContentBlocks(conversation: Message[], cuts: readonly number[]): ClaudeContentBlock[] {
 	const blocks: ClaudeContentBlock[] = [];
+	const cutBefore = new Set(cuts);
 	let pendingText: string[] = [];
+	/** The pending text continues a run that a cut divided. */
+	let continuesRun = false;
 
 	const flushText = () => {
-		if (pendingText.length > 0) blocks.push({ type: "text", text: pendingText.join("\n\n") });
+		if (pendingText.length === 0) return false;
+		blocks.push({ type: "text", text: `${continuesRun ? "\n\n" : ""}${pendingText.join("\n\n")}` });
 		pendingText = [];
+		return true;
 	};
 
-	for (const part of parts) {
-		if (typeof part === "string") {
-			pendingText.push(part);
-		} else {
-			flushText();
-			blocks.push(toImageBlock(part));
+	for (const [index, message] of conversation.entries()) {
+		if (cutBefore.has(index) && flushText()) continuesRun = true;
+		for (const part of getReplayParts(message)) {
+			if (typeof part === "string") {
+				pendingText.push(part);
+			} else {
+				flushText();
+				continuesRun = false;
+				blocks.push(toImageBlock(part));
+			}
 		}
 	}
 
@@ -77,20 +93,26 @@ function toUnlabelledBlocks(content: string | (TextContent | ImageContent)[]): C
 	return content.map((block) => (block.type === "text" ? { type: "text", text: block.text } : toImageBlock(block)));
 }
 
-function toUserContent(conversation: Message[]): ClaudeContentBlock[] {
+function toUserContent(conversation: Message[], cuts: readonly number[]): ClaudeContentBlock[] {
 	const [first] = conversation;
 	if (conversation.length === 1 && first?.role === "user") return toUnlabelledBlocks(first.content);
 
-	return toContentBlocks(conversation.flatMap(getReplayParts));
+	return toContentBlocks(conversation, cuts);
 }
 
-export function toClaudeInput(messages: Message[]): ClaudeInput {
+/** How many messages a replay of `messages` carries: what `cuts` counts in. */
+export function replayLength(messages: Message[]): number {
+	return messages.filter((message) => message.role !== "system").length;
+}
+
+/** `cuts`: the replay lengths of this conversation's earlier replays (see toContentBlocks). */
+export function toClaudeInput(messages: Message[], cuts: readonly number[] = []): ClaudeInput {
 	const conversation = messages.filter((message) => message.role !== "system");
 
 	return {
 		systemPrompt: getCurrentSystemPrompt(messages),
 		tools: getCurrentTools(messages),
-		userContent: toUserContent(conversation),
+		userContent: toUserContent(conversation, cuts),
 	};
 }
 

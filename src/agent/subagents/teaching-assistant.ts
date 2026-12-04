@@ -1,4 +1,5 @@
 import { Type } from "typebox";
+import type { TextContent } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { PiEngine } from "../models.ts";
 import { runSubmitAgent } from "./submit-agent.ts";
@@ -24,6 +25,8 @@ import type { AssistantFinding, CallUsage } from "../../core/contracts/chat.ts";
 export const TEACHING_ASSISTANT_INSTRUCTIONS = `You are the teaching assistant in a learning app. After each turn of the teacher you check what the teacher just sent to the learner and report problems. You do not talk to the learner and you do not rewrite the lesson.
 
 You are given the earlier conversation (context only), the teacher's latest turn (the part to check), and any render failures the app recorded for that turn: a diagram, formula or code block that failed to compile, where the learner saw an error and the raw source instead.
+
+In a longer session the input holds several rounds one after another: a turn that was checked before, then the conversation that followed, then the next turn. Check only the last turn marked "(check this)" and the render failures listed after it. Everything above it is context, including the earlier turns and their render failures: they were already checked.
 
 Check the latest turn for three kinds of problem:
 
@@ -72,8 +75,13 @@ function fillFindings(input: { findings?: unknown }): AssistantFinding[] {
 }
 
 export interface TeachingAssistantRun {
-	/** The built user prompt (core/assistant-check.ts assistantCheckPrompt). */
+	/** The built user prompt (core/assistant-check.ts buildAssistantCheckRequest). */
 	prompt: string;
+	/** The prompt starts with the previous check's prompt, this many characters
+	 *  long. It is sent as two text blocks divided there, so the provider reads
+	 *  the first from its prompt cache: a cache read needs the earlier request's
+	 *  end to be a block boundary of the new one. */
+	cachedPrefixLength?: number;
 	engine: PiEngine;
 	/** The engine's provider-qualified model id, for usage stamps. */
 	modelId: string;
@@ -81,6 +89,13 @@ export interface TeachingAssistantRun {
 	chatId?: string;
 	/** Money channel: every model call's usage, as it completes. */
 	onUsage?: (steps: CallUsage[]) => void;
+}
+
+/** The prompt as the user message's content: one string, or two text blocks
+ *  divided where the previous check's prompt ends. */
+export function promptBlocks(prompt: string, cachedPrefixLength: number | undefined): string | TextContent[] {
+	if (cachedPrefixLength === undefined || cachedPrefixLength <= 0 || cachedPrefixLength >= prompt.length) return prompt;
+	return [{ type: "text", text: prompt.slice(0, cachedPrefixLength) }, { type: "text", text: prompt.slice(cachedPrefixLength) }];
 }
 
 /** Run one check. Provider failures throw; an abort throws an AbortError; a
@@ -93,7 +108,7 @@ export async function runTeachingAssistant(run: TeachingAssistantRun): Promise<A
 		parameters: submitReviewInput,
 		fill: fillFindings,
 		systemPrompt: TEACHING_ASSISTANT_INSTRUCTIONS,
-		prompt: run.prompt,
+		prompt: promptBlocks(run.prompt, run.cachedPrefixLength),
 		engine: run.engine,
 		signal: run.signal,
 		onStep: (usage) => run.onUsage?.(callUsageSteps(usage, run.modelId)),

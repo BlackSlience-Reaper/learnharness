@@ -33,9 +33,9 @@ import { parseCliLine, type CliBlock, type CliEvent, type CliStopDetails, type C
 import { ClaudeCodeError } from "./constants.ts";
 import { ContextWindowProbe } from "./context-window.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "./live-processes.ts";
-import { configurationForReuse, conversationForReuse } from "./reuse-context.ts";
+import { configurationForReuse, conversationForReuse, createReplayEnds, type ReplayEnds } from "./reuse-context.ts";
 import { BRIDGE_SERVER_NAME, createToolBridge, toolNameFromMcp, type PendingToolCall, type ToolBridge } from "./tool-bridge.ts";
-import { toClaudeInput, toStreamJsonLine } from "./transcript.ts";
+import { replayLength, toClaudeInput, toStreamJsonLine } from "./transcript.ts";
 
 type RunClaudeOptions = { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal };
 
@@ -784,9 +784,10 @@ async function startProcess(
 	owner: symbol,
 	configuration: unknown,
 	env: NodeJS.ProcessEnv,
+	replayEnds: ReplayEnds,
 ): Promise<void> {
 	if (options?.signal?.aborted) { turn.fail(ABORT_MESSAGE, "aborted"); return; }
-	const input = toClaudeInput(context.messages);
+	const input = toClaudeInput(context.messages, replayEnds.of(options?.sessionId));
 	let cliProcess: ClaudeProcess | undefined;
 	const bridge = await createToolBridge(input.tools, {
 		onCall: () => cliProcess?.flushAdmissions(),
@@ -829,11 +830,13 @@ async function startProcess(
 	}
 
 	cliProcess = new ClaudeProcess(child, bridge, files, turn, owner, options?.sessionId, configuration, structuredClone(conversationForReuse(context.messages)));
+	replayEnds.remember(options?.sessionId, replayLength(context.messages));
 	cliProcess.start(toStreamJsonLine(input.userContent), options?.signal);
 }
 
 export function createClaudeCodeStreamFunction(runClaude: RunClaude): StreamFunction<Api, SimpleStreamOptions> {
 	const owner = Symbol("claude-code stream owner");
+	const replayEnds = createReplayEnds();
 	return (model, context, options) => {
 		const stream = createAssistantMessageEventStream();
 		const turn = new ClaudeTurn(stream, model, new Set(getCurrentTools(context.messages).map((tool) => tool.name)));
@@ -843,7 +846,7 @@ export function createClaudeCodeStreamFunction(runClaude: RunClaude): StreamFunc
 		const configuration = { request: configurationForReuse(model, context, toEffort(options?.reasoning), fastModeFor(model, options)), env };
 		if (continueLiveProcess(turn, owner, options?.sessionId, configuration, context.messages, options?.signal)) return stream;
 
-		startProcess(runClaude, turn, model, context, options, owner, configuration, env).catch((error: unknown) => {
+		startProcess(runClaude, turn, model, context, options, owner, configuration, env, replayEnds).catch((error: unknown) => {
 			console.error("claude CLI turn failed:", error);
 			turn.fail(options?.signal?.aborted ? ABORT_MESSAGE : error instanceof ClaudeLaunchError ? error.message : START_FAILED_MESSAGE, options?.signal?.aborted ? "aborted" : "error");
 		});

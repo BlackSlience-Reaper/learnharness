@@ -3,21 +3,24 @@ import type { PiEngine } from "../models.ts";
 import { runTeachingAssistant, type TeachingAssistantRun } from "./teaching-assistant.ts";
 import {
 	ASSISTANT_REPAIR_LIMIT,
-	assistantCheckPrompt,
+	assistantCacheLifetime,
+	assistantPromptBudget,
 	assistantRepairCount,
 	assistantRepairDelivered,
 	assistantSteerId,
 	assistantSteerText,
+	buildAssistantCheckRequest,
 	buildAssistantCheckSteer,
 	checkAnchorOf,
 	hasLearnerVisibleOutput,
+	lastCheckedId,
 	locateRenderFailures,
 	messagesSinceLearner,
 	renderFailureKey,
-	serializeForAssistant,
 	splitFindings,
 	turnEndedBadly,
 	type AssistantCheckView,
+	type AssistantPromptBase,
 	type RenderFailure,
 } from "../../core/assistant-check.ts";
 import type { AssistantCheck, AssistantFinding, CallUsage } from "../../core/contracts/chat.ts";
@@ -90,6 +93,10 @@ interface ChatState {
 	failures: Map<string, RenderFailure>;
 	pending?: CheckRequest;
 	run?: { controller: AbortController; done: Promise<void> };
+	/** The last check's prompt, which the next check continues while the provider
+	 *  still caches it (core/assistant-check.ts buildAssistantCheckRequest).
+	 *  Memory only: after a restart the first check starts a fresh prompt. */
+	base?: AssistantPromptBase;
 }
 interface AssistantCheckGlobal { __lhAssistantChecks?: Map<string, ChatState> }
 /** Shared across module instances (Next compiles each route entry separately). */
@@ -179,10 +186,15 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 		const resolved = await deps.engineFor();
 		if (resolved.ok) {
 			const steps: CallUsage[] = [];
+			const checkedIds = new Set(checked.map((message) => message.id));
+			const sentAt = Date.parse(now());
+			const request = buildAssistantCheckRequest({
+				kind: record.kind, messages: record.messages, checkedIds, failures, renderOnly, base: state.base, now: sentAt,
+				budgetTokens: assistantPromptBudget((resolved.engine.model as { contextWindow?: number } | undefined)?.contextWindow),
+			});
 			try {
-				const { earlier, turn } = serializeForAssistant(record.messages, new Set(checked.map((message) => message.id)));
 				findings = await run({
-					prompt: assistantCheckPrompt({ kind: record.kind, earlier, turn, failures, renderOnly }),
+					...request,
 					engine: resolved.engine,
 					modelId: resolved.modelId,
 					signal,
@@ -194,6 +206,13 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 				// The recorded failures still go to the teacher, undiagnosed.
 				console.error(`[chat ${chatId}] teaching assistant failed:`, error);
 			} finally {
+				// What the calls wrote to the prompt cache is there whether or not a
+				// review came of it. Nothing written: a fresh prompt leaves nothing to
+				// continue from; a continued one leaves the earlier prompt as it was.
+				const lifetimeMs = assistantCacheLifetime(steps);
+				const lastId = lastCheckedId(record.messages, checkedIds);
+				if (lifetimeMs !== null && lastId) state.base = { text: request.prompt, lastId, sentAt, lifetimeMs };
+				else if (request.cachedPrefixLength === undefined) state.base = undefined;
 				// Money was spent whether or not a review came of it.
 				if (steps.length > 0 && resolved.usageAdmitted()) {
 					try {
