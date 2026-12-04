@@ -501,6 +501,17 @@ function SessionsSidebar() {
 	const pathnameRef = useRef(pathname);
 	pathnameRef.current = pathname;
 
+	/* The session being opened shows as current at once (owner, 2026-12-05):
+	   the URL changes only after the session has rendered, so the highlight
+	   used to lag the click. Dropped as soon as the URL moves. */
+	const [opening, setOpening] = useState<{ id: string; from: string } | null>(null);
+	if (opening && opening.from !== pathname) setOpening(null);
+	const openSession = useCallback((id: string) => {
+		const from = pathnameRef.current;
+		setOpening(from === `/chat/${id}` ? null : { id, from });
+		router.push(`/chat/${id}`);
+	}, [router]);
+
 	/* New session (owner, 2026-09-13): NO POST — the button opens the
 	   sessionless draft view; the session is created only when the first
 	   message is sent (and that message becomes its title). Search: a
@@ -736,7 +747,7 @@ function SessionsSidebar() {
 		const action = rowClickAction(e);
 		if (action === "open") {
 			setSelected(NO_SELECTION);
-			router.push(`/chat/${chat.id}`);
+			openSession(chat.id);
 			return;
 		}
 		const next = action === "toggle" ? toggleSelection(selected, chat.id) : rangeSelection(shownIds, selectionAnchorRef.current, chat.id);
@@ -1020,7 +1031,7 @@ function SessionsSidebar() {
 							chat={c}
 							depth={depth}
 							compact={compactSessionList}
-							active={pathname === `/chat/${c.id}`}
+							active={(opening?.id ?? openSessionId) === c.id}
 							kbdSelected={kbdId === c.id}
 							multiSelected={selected.has(c.id)}
 							titlePending={regeneratingIds.has(c.id)}
@@ -1197,7 +1208,7 @@ function SessionsSidebar() {
 									const target = shown![kbdIndex !== null && kbdIndex < n ? kbdIndex : 0];
 									if (!target) return;
 									e.preventDefault();
-									router.push(`/chat/${target.id}`);
+									openSession(target.id);
 									setKbdIndex(null);
 									e.currentTarget.blur();
 								}

@@ -5,19 +5,20 @@ import { kindOpen, useDisclosure } from "@/components/disclosure-store";
 import { useAppearance } from "@/components/settings/appearance";
 import {
   Collapsible,
-  CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { ChevronDownIcon } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
-import type { ComponentProps, ReactNode } from "react";
+import type { AnimationEvent, ComponentProps, ReactNode } from "react";
 import {
   createContext,
   memo,
   useCallback,
   useContext,
   useEffect,
+  useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -33,6 +34,8 @@ interface ReasoningContextValue {
   isStreaming: boolean;
   isOpen: boolean;
   setIsOpen: (open: boolean) => void;
+  /** The trigger's aria-controls target: the content element's id. */
+  contentId: string;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
@@ -116,9 +119,10 @@ export const Reasoning = memo(
       [setIsOpen]
     );
 
+    const contentId = useId();
     const contextValue = useMemo(
-      () => ({ isOpen, isStreaming, setIsOpen }),
-      [isOpen, isStreaming, setIsOpen]
+      () => ({ isOpen, isStreaming, setIsOpen, contentId }),
+      [isOpen, isStreaming, setIsOpen, contentId]
     );
 
     return (
@@ -161,10 +165,13 @@ export const ReasoningTrigger = memo(
     getThinkingMessage = defaultGetThinkingMessage,
     ...props
   }: ReasoningTriggerProps) => {
-    const { isStreaming, isOpen } = useReasoning();
+    const { isStreaming, isOpen, contentId } = useReasoning();
 
     return (
       <CollapsibleTrigger
+        // The content is ours, not Radix's (see ReasoningContent), so its
+        // id is ours too; like Radix, only an open block names it.
+        aria-controls={isOpen ? contentId : undefined}
         className={cn(
           /* The heading register (owner round 4, 2026-10-05): the small
              mono caps of the card eyebrows — matching YOUR THINKING, whose
@@ -203,33 +210,78 @@ export const ReasoningTrigger = memo(
   }
 );
 
-export type ReasoningContentProps = ComponentProps<
-  typeof CollapsibleContent
-> & {
+export type ReasoningContentProps = Omit<ComponentProps<"div">, "children"> & {
   children: string;
 };
 
 // Shares message.tsx's Streamdown config (math delimiters, dark mermaid,
 // remark-breaks) — reasoning renders the same contract as message text.
 
+/* The open/close content without Radix's CollapsibleContent (session-switch
+   speed, 2026-12-05): Radix measures every block's size and reads its
+   computed animation on mount, open or closed, forcing a layout per block.
+   Nothing here uses those sizes. The behavior is Radix's: a block mounted
+   open shows without the slide-in; opening slides in; closing keeps the
+   text through the exit animation, then hides it. */
 export const ReasoningContent = memo(
-  ({ className, children, ...props }: ReasoningContentProps) => {
+  ({ className, children, onAnimationEnd, style, ...props }: ReasoningContentProps) => {
     // While this block still streams, its trailing open fence shows source,
     // never a compile on every delta (TikZ, Mermaid).
-    const { isStreaming } = useReasoning();
+    const { isStreaming, isOpen, contentId } = useReasoning();
+    const nodeRef = useRef<HTMLDivElement>(null);
+    const [wasOpen, setWasOpen] = useState(isOpen);
+    const [closing, setClosing] = useState(false);
+    // Only a toggle animates: a block mounted open (a session switch, the
+    // setting) appears as it is.
+    const [toggled, setToggled] = useState(false);
+    if (wasOpen !== isOpen) {
+      setWasOpen(isOpen);
+      setToggled(true);
+      setClosing(!isOpen);
+    }
+    const present = isOpen || closing;
+
+    // A close with no exit animation (reduced motion, no animation CSS)
+    // gets no animationend: hide at once. Read only on a close. A cancelled
+    // exit (an ancestor hid it) ends the close too; React has no prop for it.
+    useLayoutEffect(() => {
+      const node = nodeRef.current;
+      if (!closing) return;
+      if (!node || getComputedStyle(node).animationName === "none") {
+        setClosing(false);
+        return;
+      }
+      const cancelled = (event: Event) => { if (event.target === node) setClosing(false); };
+      node.addEventListener("animationcancel", cancelled);
+      return () => node.removeEventListener("animationcancel", cancelled);
+    }, [closing]);
+
+    const settle = (event: AnimationEvent<HTMLDivElement>) => {
+      if (event.target === event.currentTarget && !isOpen) setClosing(false);
+    };
+
     return (
-      <CollapsibleContent
+      <div
+        data-slot="collapsible-content"
+        data-state={isOpen ? "open" : "closed"}
+        id={contentId}
+        hidden={!present}
+        ref={nodeRef}
         className={cn(
           "mt-4 text-sm",
           "data-[state=closed]:fade-out-0 data-[state=closed]:slide-out-to-top-2 data-[state=open]:slide-in-from-top-2 text-muted-foreground outline-none data-[state=closed]:animate-out data-[state=open]:animate-in",
           className
         )}
+        style={toggled ? style : { ...style, animationName: "none" }}
+        onAnimationEnd={(event) => { settle(event); onAnimationEnd?.(event); }}
         {...props}
       >
-        <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} isAnimating={isStreaming}>
-          {transformMathDelimiters(children)}
-        </Streamdown>
-      </CollapsibleContent>
+        {present && (
+          <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} isAnimating={isStreaming}>
+            {transformMathDelimiters(children)}
+          </Streamdown>
+        )}
+      </div>
     );
   }
 );

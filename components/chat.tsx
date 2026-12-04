@@ -132,6 +132,7 @@ import { createPluginSessionActionContext, type PluginSessionViewInput } from "@
 import type { SessionInputViewReader, SessionViewTargets, NativeQuestionViewState, ViewReaderRef } from "./session-view-readers";
 import type { CacheExpiryStats, JobRecord, Phase3, QuestionAnswerData, QuestionFormDraft, TurnUsage, SessionPricing } from "@/src/core";
 import { isSubagentSteer, newestLearnerTurnFrom } from "./transcript-rows";
+import { useProgressiveTranscript } from "./progressive-transcript";
 import { PhaseChip, PhaseDivider } from "@/components/phase-divider";
 import {
 	CompactionCutDivider,
@@ -407,6 +408,11 @@ export function Chat({
 	const scrollContextRef = useRef<StickToBottomContext | null>(null);
 	const sourceTextParts = useMemo(() => firstSourceTextParts(messages), [messages]);
 	const newestTurnFrom = newestLearnerTurnFrom(messages);
+	// Older rows mount in the background after a switch; the newest learner
+	// turn is always mounted, even if the record changed since.
+	const transcript = useProgressiveTranscript(newestTurnFrom);
+	const renderFrom = Math.min(transcript.from, Math.max(0, newestTurnFrom));
+	const revealTranscript = transcript.revealAll;
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
 	// The teaching assistant: its cards sit under the turn each one checked,
 	// and blocks that fail to render here are reported for its next check.
@@ -1159,6 +1165,8 @@ export function Chat({
 		editComment: (citation, source) => setCitationEdit({ citation, link: source.link, start: source.start, host: source.host, input: source.host.closest<HTMLElement>("[data-file-path-input]") ?? undefined }),
 		openSource: (citation) => {
 			const context = scrollContextRef.current;
+			// The cited message may be an older row not mounted yet.
+			if (citation.chatId === chatId) revealTranscript();
 			revealCitationSource({
 				transcript: transcriptElementRef.current,
 				scroll: context ? { scrollRef: context.scrollRef, stopScroll: context.stopScroll } : null,
@@ -1167,7 +1175,7 @@ export function Chat({
 				navigate: (href) => router.push(href),
 			});
 		},
-	}), [chatId, router]);
+	}), [chatId, router, revealTranscript]);
 	useEffect(() => {
 		if (dictation.active) {
 			dictationWasActiveRef.current = true;
@@ -2172,10 +2180,10 @@ ${draft}` : item.text);
 					<PluginSessionTopBarActions readContext={actionContext} captureContext={captureActionContext} refreshRef={refreshPluginActions} />
 				</TopBar>
 
-				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} />
+				<SessionFind scopeRef={sessionFindScopeRef} scrollContextRef={scrollContextRef} onOpen={revealTranscript} />
 				<div ref={sessionFindScopeRef} className="relative flex min-h-0 flex-1">
 				<Conversation className="h-full min-w-0 flex-1" initial="instant" contextRef={scrollContextRef}>
-					<SessionMessageNavigation />
+					<SessionMessageNavigation revealAll={revealTranscript} />
 					<TranscriptElementReporter onElement={setTranscriptElement} />
 					<ConversationContent className="min-h-full gap-0 p-0">
 						<div data-session-find-root="" className={`${COLUMN} flex flex-1 flex-col gap-4 pt-4`}>
@@ -2188,10 +2196,11 @@ ${draft}` : item.text);
 								/>
 							)}
 
-							{memorySnapshot && <MemorySnapshotCard snapshot={memorySnapshot} />}
+							{/* The top of the transcript: shown once the older rows are in. */}
+							{memorySnapshot && renderFrom === 0 && <MemorySnapshotCard snapshot={memorySnapshot} />}
 
 							{messages.map((m, mi) =>
-								m.role === "user" && isSubagentSteer(m) ? (
+								mi < renderFrom ? null : m.role === "user" && isSubagentSteer(m) ? (
 									// Sub-agent delivery (wake-pipeline steer): NO message bubble — the
 									// artifact card sits in the transcript column directly, full width
 									// and centered like the teacher's artifacts (contracts.ts "THE ASYNC

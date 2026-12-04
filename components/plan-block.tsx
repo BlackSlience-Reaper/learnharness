@@ -135,33 +135,73 @@ function browserLines(box: HTMLDivElement, title: string, maxWidth: number): str
 	return kept.length > 0 ? kept : [""];
 }
 
+/** Answers measured in one font, shared by every plan view and kept across
+ *  session switches (session-switch speed, 2026-12-05): each answer forces a
+ *  layout, which inside a long transcript cost about a second per switch. */
+interface FontAnswers {
+	widths: Map<string, number>;
+	breaks: Map<string, string[]>;
+	/** Whole layouts by plan geometry: a repeated measure returns the same
+	 *  object, so the view does not re-render. */
+	layouts: Map<string, PlanLayout>;
+}
+const FONT_ANSWER_LIMIT = 8;
+const ANSWER_LIMIT = 4000;
+const fontAnswers = new Map<string, FontAnswers>();
+
+/** Map insertion order doubles as age: past the limit, the oldest goes. */
+function remember<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+	map.set(key, value);
+	if (map.size > limit) map.delete(map.keys().next().value!);
+}
+
+/** Everything a width or a line break depends on: the probe's computed
+ *  type, the language, and which font faces have loaded (a completed load
+ *  changes glyphs without changing any style). */
+function fontKey(el: SVGTextElement, box: HTMLDivElement): string {
+	const type = (style: CSSStyleDeclaration) => [
+		style.fontFamily, style.fontSize, style.fontWeight, style.fontStyle, style.fontStretch,
+		style.letterSpacing, style.fontFeatureSettings, style.fontVariationSettings, style.fontKerning,
+	].join(";");
+	let loaded = 0;
+	document.fonts?.forEach((face) => { if (face.status === "loaded") loaded++; });
+	const lang = box.closest("[lang]")?.getAttribute("lang") ?? "";
+	return [type(getComputedStyle(el)), type(getComputedStyle(box)), lang, loaded, document.fonts?.size ?? 0].join("|");
+}
+
 /** The real-font measure: the breaker answers line breaks, the SVG
- *  measurer answers widths (PROBE_TYPE on both). Answers are cached per
- *  measure — a new measure is made whenever the font may have changed. */
-function probeMeasure(el: SVGTextElement, box: HTMLDivElement): LabelMeasure {
-	const widths = new Map<string, number>();
-	const breaks = new Map<string, string[]>();
-	return {
+ *  measurer answers widths (PROBE_TYPE on both). Answers are shared per
+ *  font key, so a changed font gets fresh answers. */
+function probeMeasure(el: SVGTextElement, box: HTMLDivElement): { measure: LabelMeasure; answers: FontAnswers } {
+	const key = fontKey(el, box);
+	let answers = fontAnswers.get(key);
+	if (!answers) {
+		answers = { widths: new Map(), breaks: new Map(), layouts: new Map() };
+		remember(fontAnswers, key, answers, FONT_ANSWER_LIMIT);
+	}
+	const { widths, breaks } = answers;
+	const measure: LabelMeasure = {
 		fontSize: parseFloat(getComputedStyle(el).fontSize),
 		width(text) {
 			let w = widths.get(text);
 			if (w === undefined) {
 				el.textContent = text;
 				w = el.getComputedTextLength();
-				widths.set(text, w);
+				remember(widths, text, w, ANSWER_LIMIT);
 			}
 			return w;
 		},
 		lines(title, maxWidth) {
-			const key = `${maxWidth}\n${title}`;
-			let lines = breaks.get(key);
+			const lineKey = `${maxWidth}\n${title}`;
+			let lines = breaks.get(lineKey);
 			if (lines === undefined) {
 				lines = browserLines(box, title, maxWidth);
-				breaks.set(key, lines);
+				remember(breaks, lineKey, lines, ANSWER_LIMIT);
 			}
 			return lines;
 		},
 	};
+	return { measure, answers };
 }
 
 /** Stable empties for "no plan yet" (the layout keys on identity). */
@@ -175,7 +215,9 @@ const NO_EDGES: ReadonlyArray<{ from: string; to: string }> = [];
  * - Server render and the first client render lay out with `chartMeasure`
  *   (the Source Sans estimate), so the server HTML and hydration agree.
  * - Right after mount (layout effect, before paint) the real labels are
- *   measured and the layout is replaced.
+ *   measured and the layout is replaced. Answers are shared per font across
+ *   blocks and mounts, so a plan already measured in this font is reused
+ *   without touching layout, and a repeated measure renders nothing.
  * - Reading-font changes and completed font loads invalidate measurement
  *   directly: a font can change a title without changing the sentinel.
  *   The scheduled frame reads AFTER the Appearance provider's layout
@@ -211,8 +253,17 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 		const box = breaker.current;
 		if (nodes.length === 0 || !watch || !el || !box || typeof el.getComputedTextLength !== "function") return;
 		const measure = () => {
-			if (watch.getComputedTextLength() === 0) return; // not rendered yet
-			setMeasured({ nodes, edges, layout: blockLayout(nodes, edges, probeMeasure(el, box)) });
+			// Font answers are shared: a plan already laid out in this font
+			// (another block, an earlier visit) costs no layout at all.
+			const { measure: real, answers } = probeMeasure(el, box);
+			let layout = answers.layouts.get(geometryKey);
+			if (!layout) {
+				if (watch.getComputedTextLength() === 0) return; // not rendered yet
+				layout = blockLayout(nodes, edges, real);
+				remember(answers.layouts, geometryKey, layout, ANSWER_LIMIT);
+			}
+			const next = layout;
+			setMeasured((prev) => prev?.nodes === nodes && prev.edges === edges && prev.layout === next ? prev : { nodes, edges, layout: next });
 		};
 		measure();
 		const remeasure = () => flushSync(measure);
@@ -225,10 +276,12 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 		void fonts?.ready.then(() => { if (active) remeasure(); });
 		let observer: ResizeObserver | undefined;
 		if (typeof ResizeObserver !== "undefined") {
-			let seen = watch.getBBox();
+			// The first size is read in the observer's own callback, where
+			// layout is already clean, not here (a forced layout per mount).
+			let seen: DOMRect | null = null;
 			observer = new ResizeObserver(() => {
 				const now = watch.getBBox();
-				if (now.width === seen.width && now.height === seen.height) return;
+				if (seen && now.width === seen.width && now.height === seen.height) return;
 				seen = now;
 				remeasure();
 			});
@@ -240,7 +293,7 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 			fonts?.removeEventListener("loadingdone", remeasure);
 			observer?.disconnect();
 		};
-	}, [nodes, edges, fontFamily]);
+	}, [geometryKey, nodes, edges, fontFamily]);
 	const layout = measured && measured.nodes === nodes && measured.edges === edges ? measured.layout : chart;
 	const probe: PlanProbe = { sentinel, measurer, breaker };
 	return { layout, probe };
