@@ -532,6 +532,12 @@ export interface ChatSummary {
 	pendingQuestion: boolean;
 	/** A practice problem is posed but not concluded. False on teaching sessions. */
 	pendingProblem: boolean;
+	/** The presented plan is waiting for the learner's go-ahead (the plan card). */
+	pendingPlan: boolean;
+	/** An answerable plugin question is waiting for the learner. */
+	pendingPluginQuestion: boolean;
+	/** The record ends in a failed response; a retry or a new message clears it. */
+	failed: boolean;
 	/** Saved per-session model/thinking choices included in the list payload. */
 	settings?: ChatSettings;
 }

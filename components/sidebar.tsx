@@ -29,6 +29,7 @@ import { batchMoveNotice, runBatchMove } from "@/components/batch-move";
 import { dragSessionIds } from "@/components/session-drag";
 import { SESSION_MOVED_EVENT, announceSessionMoved, type SessionMovedDetail } from "@/components/session-moved";
 import { pruneSelection, rangeSelection, rowClickAction, selectedInOrder, toggleSelection } from "@/components/session-selection";
+import { SESSION_SEEN_KEY, dropSeenMarks, isUnread, markSeen, mergeSeenMarks, parseSeenMarks, reconcileSeenMarks, type SeenMarks } from "@/components/session-seen";
 import { NewFolderRow, SidebarFolderRow, SidebarFolderRule, SIDEBAR_COMPACT_ROW, sidebarNameFont, sidebarRail, sidebarRowBox, useOpenFolders, useSidebarDrop } from "@/components/sidebar-folders";
 import { useAppearance } from "@/components/settings/appearance";
 import { SourceDragRow } from "@/components/source-folder-tree";
@@ -260,16 +261,46 @@ export function SidebarToggle() {
  * The row's status indicator (owner, minimal-color round): the braille
  * spinner, ONLY while a teach turn is in flight — monochrome motion, the
  * terminal's own glyph, existing exactly as long as the work does and
- * vanishing the moment it ends. Every other state renders NOTHING:
- * phases only advance (all sessions end in Teaching — phase-as-signal was
- * decoration, now retired app-wide), and question-pending is the dominant
- * RESTING state of real sessions — a resting state has no scan value, so
- * the meta line's "Waiting for input" text carries it. Idle is the
- * absence of a signal, by design.
+ * vanishing the moment it ends. Phases render nothing: they only advance
+ * (all sessions end in Teaching — phase-as-signal was decoration, now
+ * retired app-wide). The resting states that want attention (error,
+ * unread, input wanted) are the dot at the row's far right — SessionDot
+ * below; idle is the absence of both.
  */
 function SessionStatus({ busy }: { busy: boolean }) {
 	if (!busy) return null;
 	return <BrailleSpinner />;
+}
+
+/**
+ * The row's resting-state dot (2026-12-04), at the far right: red — the
+ * record ends in a failed response; blue — output arrived while the session
+ * was not open (read marks: components/session-seen.ts); yellow — the
+ * session waits for the learner (a question, a practice problem, a plan to
+ * approve, a plugin question). One dot per row, red over blue over yellow:
+ * most teaching sessions rest on a question, so unread has to outrank it to
+ * be seen at all. Nothing while a turn or a compaction runs — the spinner
+ * is that state's indicator.
+ */
+export type SessionDotState = "error" | "unread" | "input";
+
+export function sessionDotState(chat: ChatListItem, unread: boolean): SessionDotState | null {
+	if (chat.busy || chat.compacting) return null;
+	if (chat.failed) return "error";
+	if (unread) return "unread";
+	if (chat.pendingQuestion || chat.pendingProblem || chat.pendingPlan || chat.pendingPluginQuestion) return "input";
+	return null;
+}
+
+const SESSION_DOT: Record<SessionDotState, { label: string; color: string }> = {
+	error: { label: "Error", color: "bg-error" },
+	unread: { label: "Unread output", color: "bg-unread" },
+	input: { label: "Needs input", color: "bg-warning" },
+};
+
+function SessionDot({ state }: { state: SessionDotState }) {
+	const { label, color } = SESSION_DOT[state];
+	return <span role="img" aria-label={label} data-testid="session-dot" data-state={state} className={cn("session-dot size-2 shrink-0 rounded-full", color)} />;
 }
 
 /** Compact "how long ago": "just now", "5m ago", "3h ago", "2d ago",
@@ -324,9 +355,12 @@ export function SessionRow({
 	depth = 0,
 	compact = false,
 	titlePending = false,
+	unread = false,
 }: {
 	chat: ChatListItem;
 	compact?: boolean;
+	/** Output arrived while this session was not open (the blue dot). */
+	unread?: boolean;
 	/** Regenerate title is running for this session: the title pulses. */
 	titlePending?: boolean;
 	active: boolean;
@@ -341,6 +375,7 @@ export function SessionRow({
 	/** Right-click opens the context menu (wave 6: Rename / Delete). */
 	onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
+	const dot = sessionDotState(chat, unread);
 	return (
 		<button
 			type="button"
@@ -372,6 +407,7 @@ export function SessionRow({
 			{chat.kind === "intake" && (
 				<BookUserIcon className="size-3.5 shrink-0 text-muted-foreground/70" aria-label="Intake session" />
 			)}
+			{dot && <SessionDot state={dot} />}
 		</button>
 	);
 }
@@ -561,6 +597,44 @@ function SessionsSidebar() {
 	   immediate refresh instead of a patch. */
 	const chatsRef = useRef(chats);
 	chatsRef.current = chats;
+
+	/* READ MARKS (2026-12-04; components/session-seen.ts): the blue dot's
+	   state, per device in localStorage. The ref is what the effects read;
+	   the state mirrors it for render. Every change starts from what is
+	   stored now, so two windows never roll each other's marks back. */
+	const openSessionId = pathname.startsWith("/chat/") ? pathname.slice("/chat/".length) : null;
+	const seenRef = useRef<SeenMarks>({});
+	const [seen, setSeen] = useState<SeenMarks>(seenRef.current);
+	const storeSeen = useCallback((change: (marks: SeenMarks) => SeenMarks) => {
+		let raw: string | null = null;
+		try { raw = window.localStorage.getItem(SESSION_SEEN_KEY); } catch { /* storage denied */ }
+		const next = change(mergeSeenMarks(seenRef.current, parseSeenMarks(raw)));
+		const json = JSON.stringify(next);
+		if (json !== raw) try { window.localStorage.setItem(SESSION_SEEN_KEY, json); } catch { /* storage denied */ }
+		if (next !== seenRef.current) {
+			seenRef.current = next;
+			setSeen(next);
+		}
+	}, []);
+	// A fresh list: new sessions start out read, the open one is seen as it stands.
+	useEffect(() => {
+		if (chats) storeSeen((marks) => reconcileSeenMarks(marks, chats, openSessionId));
+	}, [chats, openSessionId, storeSeen]);
+	// Leaving a session: everything it showed up to now was seen, even what
+	// the list has not refetched yet. A deleted session has no mark to move.
+	const lastOpenSessionRef = useRef<string | null>(null);
+	useEffect(() => {
+		const left = lastOpenSessionRef.current;
+		lastOpenSessionRef.current = openSessionId;
+		if (left === null || left === openSessionId) return;
+		storeSeen((marks) => (marks[left] === undefined ? marks : markSeen(marks, left, new Date().toISOString())));
+	}, [openSessionId, storeSeen]);
+	// Another window moved the marks.
+	useEffect(() => {
+		const onStorage = (e: StorageEvent) => { if (e.key === SESSION_SEEN_KEY) storeSeen((marks) => marks); };
+		window.addEventListener("storage", onStorage);
+		return () => window.removeEventListener("storage", onStorage);
+	}, [storeSeen]);
 	// Ids a turn start already asked about: a session the refetch still does
 	// not list belongs to another project, so it is not asked about again.
 	const askedTurnIdsRef = useRef(new Set<string>());
@@ -757,10 +831,11 @@ function SessionsSidebar() {
 		(id: string, _mode: ChatDeleteMode, graphRevision: number) => {
 			setDeleting(null);
 			setChats((prev) => (prev ? prev.filter((c) => c.id !== id) : prev));
+			storeSeen((marks) => dropSeenMarks(marks, [id]));
 			if (pathname === `/chat/${id}`) router.push("/");
 			window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { revision: graphRevision } }));
 		},
-		[pathname, router],
+		[pathname, router, storeSeen],
 	);
 
 	// Move success: the row leaves this project's list at once (the events
@@ -888,10 +963,11 @@ function SessionsSidebar() {
 		setDeletingFolder(null);
 		const gone = new Set(deletedChatIds);
 		setChats((prev) => (prev ? prev.filter((c) => !gone.has(c.id)) : prev));
+		storeSeen((marks) => dropSeenMarks(marks, deletedChatIds));
 		const openId = pathname.startsWith("/chat/") ? pathname.slice("/chat/".length) : null;
 		if (openId !== null && gone.has(openId)) router.push("/");
 		window.dispatchEvent(new CustomEvent("lh:graph-revision", { detail: { revision: graphRevision } }));
-	}, [pathname, router]);
+	}, [pathname, router, storeSeen]);
 	// The folder Delete (owner, 2026-11-18): the folder, its subfolders and
 	// every session inside go — practice sessions hidden by the type filter
 	// included — after the session dialog's confirmation; imported notes
@@ -948,6 +1024,7 @@ function SessionsSidebar() {
 							kbdSelected={kbdId === c.id}
 							multiSelected={selected.has(c.id)}
 							titlePending={regeneratingIds.has(c.id)}
+							unread={isUnread(c, seen, openSessionId)}
 							onOpen={(e) => onRowClick(e, c)}
 							onContextMenu={(e) => openContext(e, c)}
 						/>

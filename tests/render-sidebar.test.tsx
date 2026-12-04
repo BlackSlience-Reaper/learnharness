@@ -1,12 +1,12 @@
 /**
- * Session-row render tests — the picker's status language (owner,
- * minimal-color round): ONE indicator, the braille spinner, present ONLY
- * while a teach turn is in flight; every other state (idle, question
- * pending) renders nothing — phases only advance, so phase-as-signal was
- * decoration, and question-pending is the dominant RESTING state (the
- * meta line's text carries it). Pure function of the list item, so SSR of
- * <SessionRow> pins every visible state. Same tsx classic-JSX shim as
- * render-cards.test.tsx.
+ * Session-row render tests — the picker's status language: the braille
+ * spinner while a teach turn is in flight (owner, minimal-color round), and
+ * at rest the dot at the row's far right (2026-12-04) — red for a failed
+ * response, blue for unread output, yellow for input wanted, one dot per
+ * row in that order. Idle renders nothing; phases stay unsignalled (they
+ * only advance). Pure function of the list item plus the unread flag, so
+ * SSR of <SessionRow> pins every visible state. Same tsx classic-JSX shim
+ * as render-cards.test.tsx.
  */
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
@@ -14,7 +14,7 @@ import React from "react";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { SessionRow, timeAgo } from "../components/sidebar.tsx";
+import { SessionRow, sessionDotState, timeAgo } from "../components/sidebar.tsx";
 import type { ChatListItem } from "../src/core/index.ts";
 
 function item(overrides: Partial<ChatListItem>): ChatListItem {
@@ -29,6 +29,9 @@ function item(overrides: Partial<ChatListItem>): ChatListItem {
 		phase: "probe",
 		pendingQuestion: false,
 		pendingProblem: false,
+		pendingPlan: false,
+		pendingPluginQuestion: false,
+		failed: false,
 		busy: false,
 		compacting: false,
 		...overrides,
@@ -62,15 +65,17 @@ describe("SessionRow", () => {
 	it("idle session: NO indicator — absence is the state", () => {
 		for (const phase of ["probe", "plan", "teach"] as const) {
 			const html = render(item({ phase }));
-			assert.ok(!html.includes("session-dot"), "no dots — the status language is spinner-only");
+			assert.ok(!html.includes("session-dot"), "no dot — nothing wants attention");
 			assert.ok(!html.includes("braille-spinner"), "idle never shows the spinner");
 		}
 	});
 
-	it("a pending question renders NO indicator — resting state, carried by the meta text", () => {
+	it("a pending question renders the yellow dot next to the meta text", () => {
 		const html = render(item({ phase: "teach", pendingQuestion: true }));
-		assert.ok(!html.includes("session-dot"), "no dots");
-		assert.ok(!html.includes("braille-spinner"), "motion is reserved for working");
+		assert.match(html, /data-testid="session-dot" data-state="input"/);
+		assert.match(html, /aria-label="Needs input"/);
+		assert.match(html, /session-dot[^"]*\bbg-warning\b/);
+		assert.ok(!html.includes("braille-spinner"), "the spinner is reserved for working");
 		assert.ok(html.includes("Waiting for input"), "the meta line's text");
 		assert.ok(!html.includes("Waiting for your answer"), "old wording is gone");
 	});
@@ -133,6 +138,57 @@ describe("SessionRow", () => {
 		const html = render(item({}), true);
 		assert.ok(html.includes("bg-accent"), "active background");
 		assert.ok(!html.includes("font-medium"), "weight is not a second channel doing the same job");
+	});
+});
+
+describe("SessionRow status dot (2026-12-04)", () => {
+	const dotOf = (html: string) => /data-testid="session-dot" data-state="(\w+)"/.exec(html)?.[1] ?? null;
+
+	it("every input-wanted state is yellow", () => {
+		for (const flag of ["pendingQuestion", "pendingProblem", "pendingPlan", "pendingPluginQuestion"] as const) {
+			assert.equal(dotOf(render(item({ [flag]: true }))), "input", flag);
+		}
+	});
+
+	it("unread output is blue; a failed response is red", () => {
+		const unread = renderToStaticMarkup(<SessionRow chat={item({})} active={false} unread onOpen={() => {}} />);
+		assert.equal(dotOf(unread), "unread");
+		assert.match(unread, /aria-label="Unread output"/);
+		assert.match(unread, /session-dot[^"]*\bbg-unread\b/);
+
+		const failed = render(item({ failed: true }));
+		assert.equal(dotOf(failed), "error");
+		assert.match(failed, /aria-label="Error"/);
+		assert.match(failed, /session-dot[^"]*\bbg-error\b/);
+	});
+
+	it("one dot per row: red over blue over yellow", () => {
+		assert.equal(sessionDotState(item({ failed: true, pendingQuestion: true }), true), "error");
+		assert.equal(sessionDotState(item({ pendingQuestion: true }), true), "unread");
+		assert.equal(sessionDotState(item({ pendingQuestion: true }), false), "input");
+		assert.equal(sessionDotState(item({}), false), null);
+		const html = renderToStaticMarkup(<SessionRow chat={item({ failed: true, pendingQuestion: true })} active={false} unread onOpen={() => {}} />);
+		assert.equal((html.match(/data-testid="session-dot"/g) ?? []).length, 1);
+	});
+
+	it("no dot while a turn or a compaction runs — the spinner is that state", () => {
+		for (const live of [{ busy: true }, { compacting: true }]) {
+			const html = renderToStaticMarkup(<SessionRow chat={item({ failed: true, pendingQuestion: true, ...live })} active={false} unread onOpen={() => {}} />);
+			assert.equal(dotOf(html), null);
+			assert.match(html, /braille-spinner/);
+		}
+	});
+
+	it("the dot sits at the far right, after the practice badge, in compact rows too", () => {
+		const html = renderToStaticMarkup(<SessionRow chat={item({ kind: "practice", pendingProblem: true })} active={false} compact onOpen={() => {}} />);
+		assert.equal(dotOf(html), "input");
+		assert.ok(html.indexOf('aria-label="Practice session"') < html.indexOf('data-testid="session-dot"'));
+		assert.match(html, /data-testid="session-dot"[^>]*><\/span><\/button>$/, "the row's last child");
+	});
+
+	it("the open row keeps its yellow and red dots", () => {
+		assert.equal(dotOf(render(item({ pendingQuestion: true }), true)), "input");
+		assert.equal(dotOf(render(item({ failed: true }), true)), "error");
 	});
 });
 

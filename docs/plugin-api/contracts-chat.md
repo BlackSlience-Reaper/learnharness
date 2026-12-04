@@ -675,6 +675,9 @@ export interface ChatSummary {
     phase: Phase3;
     pendingQuestion: boolean;
     pendingProblem: boolean;
+    pendingPlan: boolean;
+    pendingPluginQuestion: boolean;
+    failed: boolean;
     settings?: ChatSettings;
 }
 ```
@@ -693,6 +696,9 @@ export interface ChatSummary {
 - [phase](#chatsummary-phase)
 - [pendingQuestion](#chatsummary-pendingquestion)
 - [pendingProblem](#chatsummary-pendingproblem)
+- [pendingPlan](#chatsummary-pendingplan)
+- [pendingPluginQuestion](#chatsummary-pendingpluginquestion)
+- [failed](#chatsummary-failed)
 - [settings](#chatsummary-settings)
 
 ### ChatSummary id
@@ -765,6 +771,30 @@ A practice problem is posed but not concluded. False on teaching sessions.
 
 ```ts
 pendingProblem: boolean;
+```
+
+### ChatSummary pendingPlan
+
+The presented plan is waiting for the learner's go-ahead (the plan card).
+
+```ts
+pendingPlan: boolean;
+```
+
+### ChatSummary pendingPluginQuestion
+
+An answerable plugin question is waiting for the learner.
+
+```ts
+pendingPluginQuestion: boolean;
+```
+
+### ChatSummary failed
+
+The record ends in a failed response; a retry or a new message clears it.
+
+```ts
+failed: boolean;
 ```
 
 ### ChatSummary settings

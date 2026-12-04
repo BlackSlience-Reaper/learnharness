@@ -18,8 +18,10 @@ import type { QuestionAttachmentRecords } from "../core/question-attachments.ts"
 import { CURRENT_CHAT_VERSION, projectIdOf } from "../core/contracts.ts";
 import { canonicalModelRef } from "../core/contracts/claude-code.ts";
 import type { LhMessage } from "../core/native-messages.ts";
-import { activeProblemOf, danglingQuestionOf } from "../core/native-messages.ts";
-import { phaseAt3Lh } from "../core/phases.ts";
+import { activeProblemOf, danglingQuestionOf, pendingPluginQuestionOf } from "../core/native-messages.ts";
+import { failedResponseAtEnd } from "../core/input-events.ts";
+import { phaseAt3Lh, planAwaitsApproval } from "../core/phases.ts";
+import { projectView } from "../core/view.ts";
 import { removeLeftoverTemps, writeFileAtomicSync } from "./atomic-write.ts";
 
 function chatFile(id: string): string {
@@ -106,6 +108,7 @@ function listChats(): ChatSummary[] {
 				// zero-back-compat wipe makes these "corrupt") must not blank the
 				// whole sidebar — same isolation getChat's per-file catch gives.
 				try {
+					const phase = phaseAt3Lh(messages);
 					return {
 						// turns and extractions stay out of the list payload (list =
 						// summaries; usage aggregates ride the full record, the picker
@@ -123,12 +126,21 @@ function listChats(): ChatSummary[] {
 						// the NATIVE record (core/phases.ts phaseAt3Lh +
 						// native-messages.ts danglingQuestionOf). Liveness (busy) is
 						// NOT record-derived — the API route merges it (ChatListItem).
-						phase: phaseAt3Lh(messages),
+						phase,
 						pendingQuestion: danglingQuestionOf(messages) !== null,
 						// Practice: a posed problem with no conclude (the sidebar's
 						// "Problem waiting"); false on teaching sessions, which
 						// have no problem tool.
 						pendingProblem: activeProblemOf(messages) !== null,
+						// The sidebar's status dot (yellow: input wanted; red: the
+						// record ends in a failure). The plan gate is the chat
+						// view's own (planAwaitsApproval over the projected view),
+						// so the dot and the plan card agree; the projection runs
+						// only in the short plan phase.
+						pendingPlan: (summary.kind ?? "teach") === "teach" && phase === "plan" && (tree?.nodes.length ?? 0) > 0
+							&& planAwaitsApproval(projectView(messages), phase, true),
+						pendingPluginQuestion: pendingPluginQuestionOf(messages) !== undefined,
+						failed: failedResponseAtEnd(messages) !== undefined,
 					};
 				} catch (err) {
 					console.error(`[chat ${summary.id}] summary projection failed:`, err);

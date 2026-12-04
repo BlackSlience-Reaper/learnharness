@@ -74,6 +74,9 @@
 	--lh-error: #ef4444;
 	--lh-success: #22c55e;
 	--lh-warning: #f59e0b;
+	/* The sidebar's unread dot. Not a theme color: one blue per mode
+	   (.light below), so it reads as blue under every theme. */
+	--lh-unread: #3b82f6;
 	/* THE READING SIZE = the ladder's 16px rung (--text-lg). Can't be
 	   var()-linked: @theme inline inlines literals into utilities without
 	   emitting runtime vars — so this is the one documented duplication:
@@ -104,6 +107,7 @@
    <html class="light">, and with equal specificity the later rule wins. */
 .light {
 	color-scheme: light;
+	--lh-unread: #2563eb;
 }
 
 /* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
@@ -175,6 +179,7 @@
 	--color-error: var(--lh-error);
 	--color-success: var(--lh-success);
 	--color-warning: var(--lh-warning);
+	--color-unread: var(--lh-unread);
 }
 
 * {
@@ -614,7 +619,8 @@ body {
    decoration; the --phase-* tokens and every phase-dot state are gone.
    What state deserved — "a turn is in flight" — is carried by MOTION
    alone: the terminal braille spinner (components/braille-spinner.tsx),
-   monochrome, existing only while true. */
+   monochrome, existing only while true. The resting states that want
+   attention carry the status dot below (.session-dot). */
 
 /* One keyframes, all ten frames: each frame <g> holds opacity 1 for its
    10% slice of the 800ms cycle and 0 elsewhere; frames stagger via
@@ -644,6 +650,29 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
 	.braille-frame {
+		animation: none;
+	}
+}
+
+/* The session row's status dot (2026-12-04): unread / input wanted / error,
+   breathing on opacity alone (compositor-only); still under reduced motion. */
+@keyframes session-dot-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+
+	50% {
+		opacity: 0.35;
+	}
+}
+
+.session-dot {
+	animation: session-dot-breathe 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.session-dot {
 		animation: none;
 	}
 }
