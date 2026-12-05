@@ -37,6 +37,19 @@ export function filledText(value: string, template: string): string {
 	return untouchedTemplate(value, template) ? "" : value;
 }
 
+/** The call-boundary rule (owner, 2026-12-05): a fill-in format written
+ * into `details` leaves the learner retyping it, so a question whose
+ * details carry a ___ blank and no thinkingTemplate goes back to the
+ * teacher. Call time only — the display parse never runs it, so old
+ * records with blanks in details still render. */
+export function thinkingTemplateProblems(input: { details?: string; thinkingTemplate?: string }): string[] {
+	if ((input.thinkingTemplate ?? "").trim() || !/_{3,}/.test(input.details ?? "")) return [];
+	return [
+		"details contains a fill-in blank (___) — a fill-in format for his thinking goes in thinkingTemplate " +
+			"(his field opens with it and he fills only the blanks), not in details. Move it there and send the question again.",
+	];
+}
+
 // ─── LaTeX → plain text ──────────────────────────────────────────────────────
 
 const SYMBOLS: Record<string, string> = {

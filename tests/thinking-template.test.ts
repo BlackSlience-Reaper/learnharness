@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	escapeStandaloneBlanks, filledText, nextBlank, templateBlanks, templatePlainText, untouchedTemplate,
+	escapeStandaloneBlanks, filledText, nextBlank, templateBlanks, templatePlainText, thinkingTemplateProblems, untouchedTemplate,
 } from "../src/core/thinking-template.ts";
 import { askInputSchema, explainInputBase, quizInputBase } from "../src/core/question-core.ts";
 import { parseAskInput, parseExplainInput, parseQuizInput } from "../src/core/tool-parts.ts";
+import { askUserQuestionTool, probeExplainTool, probeQuizTool } from "../src/agent/tools.ts";
 
 const SCREENSHOT_TEMPLATE =
 	"令 $a=0\\,\\text{V}$，则 $b=$ ___ V；导通的是 ___ 和 ___；$P=$ ___ V，$N=$ ___ V；$D_1$ 阳极接 ___（___ V），阴极接 ___（___ V）。";
@@ -136,5 +137,36 @@ describe("thinkingTemplate on the question tools", () => {
 		})?.thinkingTemplate, thinkingTemplate);
 		assert.equal(parseExplainInput({ question: "Q", correctAnswer: "c", format: "numeric", finalAnswer: "5 V", thinkingTemplate })?.thinkingTemplate, thinkingTemplate);
 		assert.equal(parseAskInput({ question: "Q", thinkingTemplate })?.thinkingTemplate, thinkingTemplate);
+	});
+});
+
+describe("details with a blank and no thinkingTemplate go back to the teacher", () => {
+	it("thinkingTemplateProblems", () => {
+		assert.equal(thinkingTemplateProblems({ details: "思考栏请写：9 V = ___ × U2" }).length, 1);
+		assert.match(thinkingTemplateProblems({ details: "a ___ b" })[0]!, /thinkingTemplate/);
+		assert.deepEqual(thinkingTemplateProblems({ details: "a ___ b", thinkingTemplate: "x = ___" }), []);
+		assert.deepEqual(thinkingTemplateProblems({ details: "plain context" }), []);
+		assert.deepEqual(thinkingTemplateProblems({}), []);
+		assert.deepEqual(thinkingTemplateProblems({ details: "a__b" }), []);
+	});
+
+	it("probe, recall and ask_user_question reject at call time", async () => {
+		const details = "思考栏请写：9 V = ___ × U2";
+		const quiz = { question: "Q", options: [{ label: "A", value: "a" }, { label: "B", value: "b" }], explanation: "e", correctAnswer: "a" };
+		const calls: [{ execute: (id: string, input: never) => Promise<unknown> }, Record<string, unknown>][] = [
+			[probeQuizTool, quiz],
+			[probeExplainTool, { question: "Q", correctAnswer: "c" }],
+			[askUserQuestionTool, { question: "Q" }],
+		];
+		for (const [tool, input] of calls) {
+			const rejected = (await tool.execute("tc", { ...input, details } as never)) as { isError?: boolean };
+			assert.equal(rejected.isError, true);
+			const moved = (await tool.execute("tc", { ...input, details: "context", thinkingTemplate: "9 V = ___ × U2" } as never)) as { isError?: boolean };
+			assert.notEqual(moved.isError, true);
+		}
+	});
+
+	it("the display parse still accepts old records with blanks in details", () => {
+		assert.ok(parseAskInput({ question: "Q", details: "a ___ b" }));
 	});
 });
