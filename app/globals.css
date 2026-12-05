@@ -77,6 +77,8 @@
 	/* The sidebar's unread dot. Not a theme color: one blue per mode
 	   (.light below), so it reads as blue under every theme. */
 	--lh-unread: #3b82f6;
+	/* Claude Code plan-usage bars (Settings): blue under every theme, red at the limit. */
+	--lh-usage: #60a5fa;
 	/* THE READING SIZE = the ladder's 16px rung (--text-lg). Can't be
 	   var()-linked: @theme inline inlines literals into utilities without
 	   emitting runtime vars — so this is the one documented duplication:
@@ -108,6 +110,7 @@
 .light {
 	color-scheme: light;
 	--lh-unread: #2563eb;
+	--lh-usage: #3b82f6;
 }
 
 /* CMU Serif bold (titles) — bundled local file, no CDN dependency. */
@@ -180,6 +183,7 @@
 	--color-success: var(--lh-success);
 	--color-warning: var(--lh-warning);
 	--color-unread: var(--lh-unread);
+	--color-usage: var(--lh-usage);
 }
 
 * {

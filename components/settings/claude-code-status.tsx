@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeAuthOperation, type ClaudeCodeAuthStatus, type ClaudeCodeStatus, type UserSettings } from "@/src/core";
+import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeAuthOperation, type ClaudeCodeAuthStatus, type ClaudeCodeStatus, type ClaudeCodeUsage, type ClaudeCodeUsageWindow, type UserSettings } from "@/src/core";
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
@@ -52,6 +52,95 @@ function isAuthStatus(value: unknown): value is ClaudeCodeAuthStatus {
 function serverMessage(body: unknown, fallback: string): string {
 	const message = body && typeof body === "object" ? (body as { error?: unknown }).error : undefined;
 	return typeof message === "string" && message.length > 0 && message.length <= 300 ? message : fallback;
+}
+
+const USAGE_URL = "/api/claude-code/usage";
+
+function isUsageWindow(value: unknown): value is ClaudeCodeUsageWindow {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const v = value as Record<string, unknown>;
+	return (v.utilization === null || (typeof v.utilization === "number" && Number.isFinite(v.utilization)))
+		&& (v.resetsAt === null || typeof v.resetsAt === "string");
+}
+
+function isUsage(value: unknown): value is ClaudeCodeUsage {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const v = value as Record<string, unknown>;
+	return (v.fiveHour === null || isUsageWindow(v.fiveHour))
+		&& (v.sevenDay === null || isUsageWindow(v.sevenDay))
+		&& Array.isArray(v.models)
+		&& v.models.every((row) => isUsageWindow(row) && typeof (row as { name?: unknown }).name === "string");
+}
+
+function resetTime(iso: string): string {
+	return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+}
+
+/** "Resets at 2:40 AM" today, "Resets Wednesday 1:00 PM" within the week, else the date. */
+export function claudeCodeResetLabel(iso: string | null, now = new Date()): string | null {
+	if (!iso) return null;
+	const at = new Date(iso);
+	if (Number.isNaN(at.getTime())) return null;
+	if (at.toDateString() === now.toDateString()) return `Resets at ${resetTime(iso)}`;
+	if (at.getTime() - now.getTime() < 6 * 24 * 3600_000) return `Resets ${at.toLocaleDateString("en-US", { weekday: "long" })} ${resetTime(iso)}`;
+	return `Resets ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${resetTime(iso)}`;
+}
+
+/** A reading is from the last Claude Code turn: once its window has reset, it is 0% used. */
+function hasReset(window: ClaudeCodeUsageWindow, now: number): boolean {
+	return window.resetsAt !== null && Date.parse(window.resetsAt) <= now;
+}
+
+function UsageRow({ label, window, now }: { label: string; window: ClaudeCodeUsageWindow; now: number }) {
+	const reset = hasReset(window, now);
+	const used = reset ? 0 : window.utilization === null ? null : Math.round(window.utilization);
+	const full = used !== null && used >= 100;
+	const resetLabel = reset ? null : claudeCodeResetLabel(window.resetsAt, new Date(now));
+	return <div className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5.5rem] items-center gap-4" data-testid="claude-code-usage-row">
+		<div className="min-w-0">
+			<div className="truncate text-sm text-foreground">{label}</div>
+			{resetLabel && <div className="truncate text-xs text-muted-foreground">{resetLabel}</div>}
+		</div>
+		<div className="h-1.5 overflow-hidden rounded-full bg-foreground/10" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used ?? undefined}>
+			<div className={`h-full rounded-full ${full ? "bg-error" : "bg-usage"}`} style={{ width: `${used ?? 0}%` }} />
+		</div>
+		<span className={`text-right text-xs tabular-nums ${full ? "text-error" : "text-muted-foreground"}`}>{used === null ? "—" : `${used}% used`}</span>
+	</div>;
+}
+
+/** Plan usage for subscription logins, from the latest Claude Code turn. Hidden before any reading. */
+function ClaudeCodeUsagePanel({ plan, check }: { plan: string | null; check: number }) {
+	const [usage, setUsage] = useState<ClaudeCodeUsage | null>(null);
+	useEffect(() => {
+		const controller = new AbortController();
+		void (async () => {
+			try {
+				const response = await fetch(USAGE_URL, { cache: "no-store", signal: controller.signal, headers: AUTH_HEADERS });
+				const body = await response.json() as { usage?: unknown };
+				if (!controller.signal.aborted) setUsage(response.ok && isUsage(body.usage) ? body.usage : null);
+			} catch {
+				if (!controller.signal.aborted) setUsage(null);
+			}
+		})();
+		return () => controller.abort();
+	}, [check]);
+	if (!usage) return null;
+	const now = Date.now();
+	const atLimit = usage.fiveHour !== null && !hasReset(usage.fiveHour, now) && usage.fiveHour.utilization !== null && usage.fiveHour.utilization >= 100;
+	const rows: Array<{ label: string; window: ClaudeCodeUsageWindow }> = [];
+	if (usage.fiveHour) rows.push({ label: "Current session", window: usage.fiveHour });
+	if (usage.sevenDay) rows.push({ label: "This week", window: usage.sevenDay });
+	for (const model of usage.models) rows.push({ label: model.name, window: model });
+	return <div className="space-y-3 pt-2" data-testid="claude-code-usage">
+		<div className="flex items-baseline gap-2">
+			<span className="text-sm font-medium text-foreground">Your usage</span>
+			{plan && <span className="text-xs text-muted-foreground">{plan}</span>}
+		</div>
+		{atLimit && <p className="border-b border-border pb-3 text-sm font-medium text-foreground">
+			You&apos;ve reached your 5-hour limit.{usage.fiveHour?.resetsAt ? ` It resets at ${resetTime(usage.fiveHour.resetsAt)}.` : ""}
+		</p>}
+		<div className="space-y-4">{rows.map((row) => <UsageRow key={row.label} label={row.label} window={row.window} now={now} />)}</div>
+	</div>;
 }
 
 /** Sign-in runs in Claude Code's own browser flow; LearnHarness only starts, cancels,
@@ -160,6 +249,7 @@ function ClaudeCodeSignIn({ check }: { check: number }) {
 		{warning && <p role="alert" className="text-xs leading-relaxed text-warning">{warning}</p>}
 		{auth?.state === "unavailable" && <p className="text-xs leading-relaxed text-muted-foreground">Run <code>claude auth status</code> in a terminal to see how Claude Code is signed in.</p>}
 		{auth && !auth.controls && auth.state !== "unavailable" && <p className="text-xs leading-relaxed text-muted-foreground">To sign in or out, run <code>claude auth login</code> or <code>claude auth logout</code> in a terminal on the machine running LearnHarness.</p>}
+		{subscription && !pending && <ClaudeCodeUsagePanel plan={auth.plan} check={check} />}
 	</div>;
 }
 
@@ -260,9 +350,6 @@ export function ClaudeCodeInstallationStatus() {
 				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => { void refresh(); setChecks((count) => count + 1); }} data-testid="claude-code-check-again">Check again</Button>
 			</div>
 			{status?.state === "meets-minimum" && <ClaudeCodeSignIn check={checks} />}
-			<p className="text-xs leading-relaxed text-muted-foreground"><strong className="font-medium">Install Claude Code, sign in with your Claude account, then select a Claude Code model here.</strong> LearnHarness starts it when needed—no background process required.</p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Checks installation and sign-in only—not model access or quota. Claude Code controls billing, and signs in through its own browser flow: LearnHarness never sees your Claude credentials. Requires v{CLAUDE_CODE_MINIMUM_VERSION}+. <a href="https://code.claude.com/docs/en/setup" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">Setup ↗</a></p>
-			<p className="text-xs leading-relaxed text-muted-foreground">Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated.</p>
 		</>}
 	</div>;
 }

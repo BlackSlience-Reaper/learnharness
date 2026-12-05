@@ -55,6 +55,23 @@ export interface ClaudeCodeAuthStatus {
 
 export type ClaudeCodeAuthOperation = "login" | "cancel" | "logout";
 
+/** One plan rate-limit window from a Claude Code turn's rate_limit_event. */
+export interface ClaudeCodeUsageWindow {
+	/** Percent of the window used, 0-100; null when the CLI has no reading. */
+	utilization: number | null;
+	/** ISO 8601 time the window resets. */
+	resetsAt: string | null;
+}
+
+/** The latest Claude plan usage reading, saved from the rate_limit_event a
+ * Claude Code turn prints (the CLI reads it from the API's response headers). */
+export interface ClaudeCodeUsage {
+	fiveHour: ClaudeCodeUsageWindow | null;
+	sevenDay: ClaudeCodeUsageWindow | null;
+	/** Per-model weekly windows the server lists, such as Fable. */
+	models: Array<ClaudeCodeUsageWindow & { name: string }>;
+}
+
 // --permission-prompts none was added in 2.1.259. This is not an official
 // minimum-version/stability contract for claudecode/toolUseId; admission fails closed.
 export const CLAUDE_CODE_MINIMUM_VERSION = "2.1.259";

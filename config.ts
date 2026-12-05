@@ -186,6 +186,11 @@ export const MEMORY_USAGE_FILE = path.join(/* turbopackIgnore: true */ MEMORY_DI
  */
 export const SETTINGS_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "settings.json");
 
+/** The latest Claude plan usage reading (5-hour, weekly, Fable windows) from
+ * a Claude Code turn's rate_limit_event, shown in Settings → Claude Code.
+ * Replaced on every reading; never secrets. */
+export const CLAUDE_CODE_USAGE_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "claude-code-usage.json");
+
 /**
  * User prompt-override files (settings-storage wave, 2026-09-19): the
  * per-segment system-prompt overrides mirroring the SOURCE layout

@@ -1,6 +1,7 @@
 import { inspectClaudeInstallation } from "../agent/claude-code/installation.ts";
 import { cancelClaudeLogin, ClaudeAuthError, claudeLoginProgress, claudeLogout, readClaudeAuth, startClaudeLogin } from "../agent/claude-code/auth.ts";
-import type { ClaudeCodeAuthStatus } from "../core/contracts/claude-code.ts";
+import { readClaudeUsage } from "../agent/claude-code/usage.ts";
+import type { ClaudeCodeAuthStatus, ClaudeCodeUsage } from "../core/contracts/claude-code.ts";
 import { initAuthEnv } from "./keys.ts";
 import { readBoundedJson } from "./custom-provider-body.ts";
 import { browserOnlyMode } from "./desktop-access.ts";
@@ -79,4 +80,18 @@ export async function claudeCodeAuthResponse(
 	}
 	const status: ClaudeCodeAuthStatus = { ...await readClaudeAuth(), login: claudeLoginProgress(), controls: desktop() };
 	return Response.json(status, { headers: HEADERS });
+}
+
+/** The latest Claude plan usage reading (5-hour, weekly, Fable) saved from a
+ * Claude Code turn's rate_limit_event. GET only; `usage` is null before any turn. */
+export async function claudeCodeUsageResponse(
+	request: Request,
+	enabled = claudeCodeEnabled,
+	read: () => ClaudeCodeUsage | null = readClaudeUsage,
+): Promise<Response> {
+	if (request.method !== "GET") return Response.json({ error: "Unsupported method." }, { status: 405, headers: HEADERS });
+	const refusal = sameOriginRefusal(request);
+	if (refusal) return refusal;
+	if (!enabled()) return Response.json({ error: "Claude Code is disabled." }, { status: 403, headers: HEADERS });
+	return Response.json({ usage: read() }, { headers: HEADERS });
 }

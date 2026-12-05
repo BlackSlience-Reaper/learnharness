@@ -32,6 +32,7 @@ import { ClaudeLaunchError, createClaudeLauncher } from "./launch.ts";
 import { parseCliLine, type CliBlock, type CliEvent, type CliStopDetails, type CliUsage } from "./cli-events.ts";
 import { ClaudeCodeError } from "./constants.ts";
 import { ContextWindowProbe } from "./context-window.ts";
+import { recordRateLimitInfo } from "./usage.ts";
 import { addLiveProcess, getLiveProcess, removeLiveProcess, type LiveProcess } from "./live-processes.ts";
 import { configurationForReuse, conversationForReuse, createReplayEnds, type ReplayEnds } from "./reuse-context.ts";
 import { BRIDGE_SERVER_NAME, createToolBridge, toolNameFromMcp, type PendingToolCall, type ToolBridge } from "./tool-bridge.ts";
@@ -690,7 +691,13 @@ class ClaudeProcess implements LiveProcess {
 
 	private handleLine(line: string): void {
 		if (this.stopping || !line.trim()) return;
-		if (this.contextProbe?.handle(JSON.parse(line))) return;
+		const raw: unknown = JSON.parse(line);
+		if (this.contextProbe?.handle(raw)) return;
+		// Plan usage windows for Settings; not part of the turn's output.
+		if (raw && typeof raw === "object" && (raw as { type?: unknown }).type === "rate_limit_event") {
+			recordRateLimitInfo((raw as { rate_limit_info?: unknown }).rate_limit_info);
+			return;
+		}
 		const event = parseCliLine(line);
 		if (!event) return;
 		if (event.type === "toolResults") {
