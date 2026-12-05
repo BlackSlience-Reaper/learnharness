@@ -37,7 +37,7 @@ import {
   type StreamdownProps,
 } from "streamdown";
 import { mdComponents } from "@/components/md-blocks";
-import { repairMathForDisplay, transformMathDelimiters } from "@/src/core";
+import { escapeStandaloneBlanks, repairMathForDisplay, transformMathDelimiters } from "@/src/core";
 import { rehypeGluePunctuation } from "@/components/md-nobreak";
 import { sourceMessageIdOf, useRenderFailureReport } from "@/components/render-failure-report";
 
@@ -452,7 +452,7 @@ MessageResponse.displayName = "MessageResponse";
 export function ToolContentResponse({ children, ...props }: MessageResponseProps) {
   return (
     <MessageResponse {...props}>
-      {typeof children === "string" ? repairMathForDisplay(children) : children}
+      {typeof children === "string" ? escapeStandaloneBlanks(repairMathForDisplay(children)) : children}
     </MessageResponse>
   );
 }

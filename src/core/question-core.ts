@@ -25,6 +25,19 @@ import type { PluginSubmissionImages } from "./plugin-submissions.ts";
 import { questionAttachmentFields } from "./question-attachments.ts";
 import type { AnswerAssist, ChallengeAttempt, QuestionHintSnapshot } from "./contracts/chat.ts";
 
+/** The thinking template (owner, 2026-12-05): the format the learner's
+ *  field opens with, blanks to fill (thinking-template.ts). Shared by every
+ *  question tool; mechanics only — when to use it lives in the prompt. */
+const thinkingTemplateField = {
+	thinkingTemplate: Type.Optional(
+		Type.String({
+			description:
+				"Optional. Text the learner's thinking field starts with (his answer field on a free-text question); " +
+				"mark each blank with ___. Tab moves to the next blank. Simple LaTeX is shown as plain text.",
+		}),
+	),
+};
+
 // ─── shared types ───────────────────────────────────────────────────────────
 
 export interface QuizOption {
@@ -194,6 +207,7 @@ export const quizInputBase = Type.Object({
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
 	),
+	...thinkingTemplateField,
 	...questionAttachmentFields,
 });
 
@@ -321,6 +335,7 @@ export const explainInputBase = Type.Object({
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
 	),
+	...thinkingTemplateField,
 	...questionAttachmentFields,
 });
 
@@ -407,6 +422,7 @@ export const askInputSchema = Type.Object({
 	details: Type.Optional(
 		Type.String({ description: "Optional extra context or instructions shown under the question." }),
 	),
+	...thinkingTemplateField,
 	options: Type.Optional(
 		Type.Array(Type.Object(askOptionProps), {
 			minItems: 2,

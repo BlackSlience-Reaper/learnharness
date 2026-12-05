@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { ViewReaderRef, NativeQuestionViewState } from "./session-view-readers";
 import { ArrowDownIcon, ChevronRightIcon, PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput, pathInputClassName } from "@/components/path-input";
+import { readPathSelection, restorePathSelection } from "@/components/path-input-dom";
 import { DraftImageStrip, useDraftImages } from "@/components/draft-images";
 import { imagesOf } from "@/components/pasted-images";
 import { MalformedQuestion } from "@/components/malformed-question";
@@ -32,6 +33,10 @@ import {
 	parseAskInput,
 	parseQuizInput,
 	parseExplainInput,
+	filledText,
+	nextBlank,
+	templatePlainText,
+	untouchedTemplate,
 	toggleOption,
 	toggleOther,
 	type AnswerRequest,
@@ -507,6 +512,18 @@ function QuestionDockForm({
 	// A numeric question keeps the text mode (one typed value) and adds the
 	// thinking field; the helper checks such answers, and a challenge's.
 	const numeric = qd.format === "numeric";
+	/* THE THINKING TEMPLATE (owner, 2026-12-05): the format the teacher
+	 * hands over, math as plain text. It opens the card's one multiline
+	 * field — "Your thinking", or "Your answer" on a free-text card — when
+	 * no draft is restored, and while the field is still exactly the
+	 * template it counts as empty (nothing sent, nothing to submit). */
+	const template = useMemo(() => {
+		const raw = (input as { thinkingTemplate?: unknown }).thinkingTemplate;
+		return typeof raw === "string" && raw.trim() ? templatePlainText(raw) : "";
+	}, [input]);
+	const templateField: "answer" | "thinking" = qd.mode === "text" && !numeric ? "answer" : "thinking";
+	const ownText = (value: string) => (templateField === "answer" ? filledText(value, template) : value);
+	const ownThinking = (value: string) => (templateField === "thinking" ? filledText(value, template) : value);
 	const ladder = useAnswerAssist({ mode: assistMode(toolName, input, phase), assist: answerAssist, toolCallId, typed: qd.mode === "text" });
 	const checking = ladder.state.status === "checking";
 
@@ -516,20 +533,23 @@ function QuestionDockForm({
 	// options, and picking an option must never clear a typed custom answer.
 	const [sel, setSel] = useState<DockSelection>(() => initialDraft?.selection ?? emptyDockSelection());
 	// The learner's transfer channel — thinking, never "a note".
-	const [thinking, setThinking] = useState(initialDraft?.thinking ?? "");
+	const initialThinking = initialDraft?.thinking ?? (templateField === "thinking" ? template : "");
+	const initialText = initialDraft?.text ?? (templateField === "answer" ? template : "");
+	const [thinking, setThinking] = useState(initialThinking);
 	const [other, setOther] = useState(initialDraft?.other ?? "");
-	const [text, setText] = useState(initialDraft?.text ?? "");
+	const [text, setText] = useState(initialText);
 	// Mirrors the working out for the side thread (nudges respond to it).
 	useEffect(() => {
-		if (workingRef) workingRef.current = (numeric ? [text.trim(), thinking.trim()].filter(Boolean).join("\n\n") : qd.mode === "text" ? text : thinking).trim();
-	}, [workingRef, qd.mode, numeric, text, thinking]);
+		if (workingRef) workingRef.current = (numeric ? [text.trim(), ownThinking(thinking).trim()].filter(Boolean).join("\n\n") : qd.mode === "text" ? ownText(text) : ownThinking(thinking)).trim();
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- ownText/ownThinking derive from template + templateField
+	}, [workingRef, qd.mode, numeric, text, thinking, template, templateField]);
 	useEffect(() => () => { if (workingRef) workingRef.current = ""; }, [workingRef]);
 	/* Refs MIRROR the two dictation-target fields ("nothing gets lost"
 	 * round, owner 2026-10-01): the run's flush lands via setState, which
 	 * a closure waiting through `await finishDictation()` cannot observe
 	 * in time — submit reads these, kept current at every write site. */
-	const thinkingTextRef = useRef(initialDraft?.thinking ?? "");
-	const answerTextRef = useRef(initialDraft?.text ?? "");
+	const thinkingTextRef = useRef(initialThinking);
+	const answerTextRef = useRef(initialText);
 	/* PASTED IMAGES: the card's one multiline field takes them. On a text
 	 * question that field is "Your answer" (the answer's images: an answer
 	 * may be images alone); otherwise it is "Your thinking". The one-line
@@ -585,7 +605,7 @@ function QuestionDockForm({
 
 	const nativeCanSubmit =
 		qd.mode === "text"
-			? text.trim().length > 0
+			? ownText(text).trim().length > 0
 			: sel.dontKnow || (sel.otherSelected && other.trim().length > 0) || sel.selected.size > 0;
 
 	// A checked answer needs its own: typed text or a selection (drawing-pad
@@ -642,8 +662,8 @@ function QuestionDockForm({
 			dontKnow: sel.dontKnow,
 			values: [...sel.selected].map((i) => qd.options[i]!.value),
 			other: sel.otherSelected ? other : undefined,
-			text: qd.mode === "text" ? answerTextRef.current : undefined,
-			thinking: qd.mode !== "text" || numeric ? thinkingTextRef.current.trim() || undefined : undefined,
+			text: qd.mode === "text" ? ownText(answerTextRef.current) : undefined,
+			thinking: qd.mode !== "text" || numeric ? ownThinking(thinkingTextRef.current).trim() || undefined : undefined,
 			// Always sent on quiz answers (owner: 50 must mean 50, never
 			// "untouched"); buildAnswer drops it on "I don't know".
 			confidence: kind === "quiz" ? CONFIDENCE_STOPS[confIdx] : undefined,
@@ -742,6 +762,44 @@ function QuestionDockForm({
 	const [kbdIdx, setKbdIdx] = useState<number | null>(null);
 	const otherInputRef = useRef<HTMLDivElement>(null);
 	const thinkingRef = useRef<HTMLDivElement>(null);
+	const answerRef = useRef<HTMLDivElement>(null);
+
+	/* The template's blanks: Tab in the templated field selects the next
+	 * ___ after the caret (wrapping); with none left it does what it always
+	 * did. When the card first opens with the bare template, the field takes
+	 * focus with its first blank selected. */
+	const selectBlank = (field: HTMLElement, value: string, from: { start: number; end: number }) => {
+		const blank = nextBlank(value, from);
+		if (!blank) return false;
+		if (document.activeElement !== field) field.focus({ preventScroll: true });
+		restorePathSelection(field, { anchor: blank.start, focus: blank.end });
+		return true;
+	};
+	const tabToBlank = (e: ReactKeyboardEvent<HTMLDivElement>, value: string) => {
+		if (!template || e.key !== "Tab" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return false;
+		const caret = readPathSelection(e.currentTarget);
+		const from = caret ? { start: Math.min(caret.anchor, caret.focus), end: Math.max(caret.anchor, caret.focus) } : { start: 0, end: 0 };
+		if (!selectBlank(e.currentTarget, value, from)) return false;
+		e.preventDefault();
+		e.stopPropagation();
+		return true;
+	};
+	const templateOpened = useRef(false);
+	useEffect(() => {
+		if (!active || !template || templateOpened.current) return;
+		// After the dock's open has laid out: a selection placed in the same
+		// commit is collapsed to the field's start by the browser.
+		let frame = requestAnimationFrame(() => {
+			frame = requestAnimationFrame(() => {
+				templateOpened.current = true;
+				const field = templateField === "answer" ? answerRef.current : thinkingRef.current;
+				const value = templateField === "answer" ? answerTextRef.current : thinkingTextRef.current;
+				if (field?.isConnected && untouchedTemplate(value, template)) selectBlank(field, value, { start: 0, end: 0 });
+			});
+		});
+		return () => cancelAnimationFrame(frame);
+	// eslint-disable-next-line react-hooks/exhaustive-deps -- once, on the first open
+	}, [active, template, templateField]);
 	// One row past the options is the trailing row: quiz → don't-know,
 	// ask → Other (a question never has both). Text mode (ask/explain)
 	// has no rows — the composer IS the answer surface.
@@ -1339,6 +1397,7 @@ function QuestionDockForm({
 					<DraftImageStrip images={pastedImages.images} onRemove={pastedImages.remove} className="px-2.5 pt-1.5" />
 					{qd.mode === "text" && !numeric ? (
 						<PathInput
+							ref={answerRef}
 							readOnly={checking}
 							value={text}
 							onValueChange={(value) => {
@@ -1347,6 +1406,7 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
+								if (tabToBlank(e, thinkingTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
@@ -1379,6 +1439,7 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
+								if (tabToBlank(e, answerTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
