@@ -27,12 +27,14 @@ import {
 	type MemorySettings,
 	type MemoryTopic,
 	type MemoryTopicSummary,
+	type AgentSettings,
 	type MemoryView,
 } from "@/src/core";
 import { useNotifyHub } from "@/components/server-events";
 import { timeAgo } from "@/components/sidebar";
 import { formatTokens, formatUsd } from "@/components/usage-format";
 import { CommitInput, SettingsGroup, SettingsRow, Toggle, type SettingsCommitResult } from "./controls.tsx";
+import { RoleModelRow } from "./agent-section.tsx";
 
 const SOURCE_LABEL: Record<MemoryEntry["source"]["actor"], string> = {
 	intake: "Intake",
@@ -55,12 +57,19 @@ export function MemorySection({
 	memory,
 	projectId,
 	onSectionChange,
+	agent,
+	onAgentChange,
 	onNavigate,
 }: {
 	memory: MemorySettings | undefined;
 	/** The project whose topics are shown and edited (the Profile is shared). */
 	projectId: string;
 	onSectionChange: (next: MemorySettings) => SettingsCommitResult;
+	/** The agent section: the memory agents' model overrides live in
+	 *  agent.models.memoryWorker / memoryManager. */
+	agent: AgentSettings | undefined;
+	/** Writes the composed WHOLE agent section. */
+	onAgentChange: (next: AgentSettings) => unknown;
 	/** Called when a link leaves Settings (the dialog closes itself). */
 	onNavigate?: () => void;
 }) {
@@ -196,7 +205,7 @@ export function MemorySection({
 		if (!res?.ok || !body || typeof body.reply !== "string") {
 			// The model-readiness envelopes carry a machine code in `error`; say it plainly.
 			const message = res?.status === 503
-				? "The Strong model is not ready. Check Settings → Agent and Providers."
+				? "The memory manager's model is not ready. Check its model above and Settings → Providers."
 				: body?.error ?? "The instruction could not be run.";
 			setOutcome({ error: message });
 			return; // keep the text so it can be sent again
@@ -272,6 +281,22 @@ export function MemorySection({
 					}}
 				/>
 			</SettingsRow>
+			<RoleModelRow
+				role="memoryWorker"
+				label="Memory worker"
+				hint="Updates memory after sessions. Follows Cheap unless set here."
+				footer="Runs the memory worker only"
+				agent={agent}
+				onSectionChange={onAgentChange}
+			/>
+			<RoleModelRow
+				role="memoryManager"
+				label="Memory manager"
+				hint="Carries out the instructions you type below. Follows Strong unless set here."
+				footer="Runs the memory manager only"
+				agent={agent}
+				onSectionChange={onAgentChange}
+			/>
 
 			{loadError && <p role="alert" data-testid="memory-load-error" className="text-xs text-error">{loadError}</p>}
 			{actionError && <p role="alert" data-testid="memory-action-error" className="text-xs text-error">{actionError}</p>}

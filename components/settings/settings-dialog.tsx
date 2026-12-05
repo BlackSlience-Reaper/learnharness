@@ -33,7 +33,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { BookUserIcon, BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SettingsIcon, WaypointsIcon, type LucideIcon } from "lucide-react";
+import { BookUserIcon, BotIcon, KeyIcon, KeyboardIcon, PaletteIcon, PlugIcon, PuzzleIcon, SearchIcon, SettingsIcon, WaypointsIcon, XIcon, type LucideIcon } from "lucide-react";
 import { HostDialog } from "@/components/host-dialog";
 import { useInteractionLayers, type CloseOutcome } from "@/components/interaction-layers";
 import {
@@ -49,11 +49,13 @@ import { useAppearance } from "./appearance.tsx";
 import { SettingsSection } from "./controls.tsx";
 import { UpdateSettings } from "./update-settings.tsx";
 import { AgentSection, composePromptSwitch } from "./agent-section.tsx";
-import type { MemorySettings, ModelsSettings } from "@/src/core";
+import type { AgentSettings, MemorySettings, ModelsSettings } from "@/src/core";
 import { useProject } from "@/components/project-context";
 import { MENU_CLOSE_EVENT, MENU_OPEN_EVENT } from "@/components/menu-shell";
 import { notifySettingsSaved } from "@/components/settings-signal";
 import { KeysSection } from "./keys-section.tsx";
+import { ProvidersSection } from "./providers-section.tsx";
+import { highlightSetting, searchSettings, sectionLabel, type SearchSubPage, type SettingEntry } from "./settings-search.ts";
 import { Hint } from "@/components/ui/hint";
 import { AppearanceSection, GraphSection, StartExpandedSwitches } from "./appearance-section.tsx";
 import { KeyboardSection } from "./keyboard-section.tsx";
@@ -243,15 +245,34 @@ export function SettingsDialogBody({
 			window.removeEventListener(MENU_CLOSE_EVENT, onClose);
 		};
 	}, []);
-	const [active, setActive] = useState<SectionId>(initialSection);
+	const [active, setActiveSection] = useState<SectionId>(initialSection);
+	/** Providers' API-keys sub-page; a deep-linked key row lands there. */
+	const [sub, setSub] = useState<SearchSubPage | null>(initialRow ? "api-keys" : null);
+	const setActive = useCallback((section: SectionId) => { setActiveSection(section); setSub(null); }, []);
+	const [query, setQuery] = useState("");
+	const [cursor, setCursor] = useState(0);
+	const [flash, setFlash] = useState<{ title: string; request: number } | null>(null);
+	const results = searchSettings(query);
+	function openResult(entry: SettingEntry) {
+		setActiveSection(entry.section);
+		setSub(entry.sub ?? null);
+		setQuery("");
+		setFlash((previous) => ({ title: entry.title, request: (previous?.request ?? 0) + 1 }));
+	}
+	useEffect(() => {
+		if (flash) return highlightSetting(contentRef.current, flash.title);
+	}, [flash]);
+	// Each page opens at its top.
+	useEffect(() => { contentRef.current?.scrollTo({ top: 0 }); }, [active, sub]);
 	// A deep-link fired while the dialog is ALREADY open (first exercised by
 	// the wave-6 embedding picker's "Add a provider key first…" link — the
 	// picker itself died with wave 7, the mechanism is general) changes
 	// initialSection under our feet — follow it, or the link silently does
 	// nothing.
 	useEffect(() => {
-		setActive(initialSection);
-	}, [initialSection, navigationRequest]);
+		setActiveSection(initialSection);
+		setSub(initialRow ? "api-keys" : null);
+	}, [initialSection, initialRow, navigationRequest]);
 
 	const enabledPlugins = snapshot.plugins.filter(plugin => plugin.info.enabled);
 	const activePluginId = active.startsWith("plugin:") ? active.slice("plugin:".length) : null;
@@ -411,66 +432,104 @@ export function SettingsDialogBody({
 			data-testid="settings-dialog"
 			// select-none (owner, 2026-12-03): settings are controls, not
 			// reading text. Values worth copying opt back in with select-text.
-			className="settings-dialog-pop flex h-[620px] max-h-[85vh] w-[920px] max-w-[90vw] select-none flex-col overflow-hidden rounded-md border border-border bg-card shadow-xl"
+			className="settings-dialog-pop flex h-[660px] max-h-[88vh] w-[960px] max-w-[92vw] select-none flex-col overflow-hidden rounded-lg border border-border bg-card shadow-xl"
 			onClick={(e) => e.stopPropagation()}
 		>
-			{/* Header — the app's quiet CMU title language. */}
-			<header className="flex h-15 shrink-0 items-center gap-3 border-b border-border px-5">
-				<h2 className="font-title text-2xl tracking-tight">Settings</h2>
+			{/* Header (Claude-style redesign, 2026-12-05): a plain sans title. */}
+			<header className="flex h-13 shrink-0 items-center gap-3 border-b border-border px-5">
+				<h2 className="font-prose text-[15px] font-semibold text-foreground">Settings</h2>
 				<Hint
-						// Esc closes through the shared interaction owner.
-						label="Close"
-						binding="escape"
-						side="left"
-					>
-						<button
-					type="button"
-					aria-label="Close settings"
-					data-testid="settings-close"
-					className="ml-auto size-7 rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-					onClick={onClose}
+					// Esc closes through the shared interaction owner.
+					label="Close"
+					binding="escape"
+					side="left"
 				>
-					<svg
-						viewBox="0 0 16 16"
-						className="mx-auto size-3.5"
-						fill="none"
-						stroke="currentColor"
-						strokeWidth="1.5"
+					<button
+						type="button"
+						aria-label="Close settings"
+						data-testid="settings-close"
+						className="ml-auto flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						onClick={onClose}
 					>
-						<path d="M4 4l8 8M12 4l-8 8" />
-					</svg>
-				</button>
-					</Hint>
+						<XIcon aria-hidden="true" className="size-4" strokeWidth={1.75} />
+					</button>
+				</Hint>
 			</header>
 
 			<div className="flex min-h-0 flex-1">
-				{/* Left nav — mono labels and theme-inherited decorative icons,
-					    active = bg-accent. */}
+				{/* Left nav — search on top, then the sections (or the search
+				    results while a query is typed). Active = a neutral pill. */}
 				<nav
 					aria-label="Settings sections"
 					data-testid="settings-nav"
-					className="flex min-h-0 w-48 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border p-2"
+					className="flex min-h-0 w-56 shrink-0 flex-col border-r border-border font-prose"
 				>
-					{navSections.map((s, index) => (
-						<div key={s.id} className="shrink-0">
-							{index === SECTIONS.length && <hr className="my-2 border-border" />}
-							<button
-								type="button"
-								data-testid={`settings-nav-${s.id}`}
-								aria-current={selected === s.id}
-								className={`flex w-full items-center gap-2 break-words rounded-sm px-3 py-1.5 text-left font-ui text-sm transition-colors ${
-									selected === s.id
-										? "bg-accent text-foreground"
-										: "text-muted-foreground hover:bg-accent hover:text-foreground"
-								}`}
-								onClick={() => setActive(s.id)}
-							>
-								{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-3.5 shrink-0" />}
-								<span className="min-w-0">{s.label}</span>
-							</button>
-							{s.id === "plugins" && <hr className="my-2 border-border" />}
-						</div>
-					))}
+					<div className="shrink-0 p-3 pb-2">
+						<label className="flex h-8 items-center gap-2 rounded-md border border-border bg-background px-2.5 text-muted-foreground focus-within:border-muted-foreground/60">
+							<SearchIcon aria-hidden="true" className="size-3.5 shrink-0" strokeWidth={1.75} />
+							<input
+								type="search"
+								value={query}
+								placeholder="Search"
+								aria-label="Search settings"
+								data-testid="settings-search"
+								autoComplete="off"
+								spellCheck={false}
+								className="min-w-0 flex-1 select-text bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
+								onChange={(event) => { setQuery(event.target.value); setCursor(0); }}
+								onKeyDown={(event) => {
+									if (event.key === "Escape" && query) { event.preventDefault(); event.stopPropagation(); setQuery(""); }
+									else if (event.key === "ArrowDown" && results.length) { event.preventDefault(); setCursor((c) => Math.min(results.length - 1, c + 1)); }
+									else if (event.key === "ArrowUp" && results.length) { event.preventDefault(); setCursor((c) => Math.max(0, c - 1)); }
+									else if (event.key === "Enter" && results[cursor]) { event.preventDefault(); openResult(results[cursor]); }
+								}}
+							/>
+						</label>
+					</div>
+					<div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 pb-3">
+						{query.trim() ? (
+							results.length === 0 ? (
+								<p role="status" className="px-2.5 py-2 text-[13px] text-muted-foreground" data-testid="settings-search-empty">No settings match “{query.trim()}”</p>
+							) : (
+								<ul role="listbox" aria-label="Matching settings" data-testid="settings-search-results" className="flex flex-col gap-0.5">
+									{results.map((entry, index) => (
+										<li key={`${entry.section}:${entry.title}`} role="option" aria-selected={index === cursor}>
+											<button
+												type="button"
+												tabIndex={-1}
+												data-testid="settings-search-result"
+												onMouseEnter={() => setCursor(index)}
+												onClick={() => openResult(entry)}
+												className={`flex w-full cursor-pointer flex-col rounded-md px-2.5 py-1.5 text-left transition-colors ${index === cursor ? "bg-accent" : "hover:bg-accent/60"}`}
+											>
+												<span className="truncate text-sm text-foreground">{entry.title}</span>
+												<span className="truncate text-xs text-muted-foreground">{sectionLabel(entry)}</span>
+											</button>
+										</li>
+									))}
+								</ul>
+							)
+						) : navSections.map((s, index) => (
+							<div key={s.id} className="shrink-0">
+								{index === SECTIONS.length && <hr className="my-2 border-border" />}
+								<button
+									type="button"
+									data-testid={`settings-nav-${s.id}`}
+									aria-current={selected === s.id}
+									className={`flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm transition-colors ${
+										selected === s.id
+											? "bg-accent font-medium text-foreground"
+											: "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+									}`}
+									onClick={() => setActive(s.id)}
+								>
+									{s.icon && <s.icon aria-hidden="true" focusable="false" className="size-4 shrink-0" strokeWidth={1.75} />}
+									<span className="min-w-0 truncate">{s.label}</span>
+								</button>
+								{s.id === "plugins" && <hr className="my-2 border-border" />}
+							</div>
+						))}
+					</div>
 				</nav>
 
 				{/* Content column — one section at a time, this scrolls — and
@@ -519,11 +578,15 @@ export function SettingsDialogBody({
 									/>
 								</SettingsSection>
 							)}
-							{active === "keys" && (
-								<SettingsSection title="Providers" testid="section-keys">
+							{active === "keys" && (sub === "api-keys" ? (
+								<SettingsSection title="API keys" testid="section-api-keys" onBack={() => setSub(null)} backLabel="Providers">
 									<KeysSection initialRow={initialRow ?? undefined} />
 								</SettingsSection>
-							)}
+							) : (
+								<SettingsSection title="Providers" testid="section-keys">
+									<ProvidersSection onOpenKeys={() => setSub("api-keys")} />
+								</SettingsSection>
+							))}
 							{active === "agent" && (
 								<SettingsSection
 									title="Agent"
@@ -585,6 +648,8 @@ export function SettingsDialogBody({
 										memory={record.memory}
 										projectId={currentProjectId}
 										onSectionChange={(next: MemorySettings) => write("memory", next)}
+										agent={record.agent}
+										onAgentChange={(next: AgentSettings) => write("agent", next)}
 										onNavigate={onClose}
 									/>
 								</SettingsSection>

@@ -7,6 +7,22 @@ const { PROVIDERS, fileStore, validateCredential, safeHttps, failure } = require
 
 const LABELS = { "github-copilot": "GitHub Copilot", xai: "Grok" };
 const APIS = new Set(["openai-responses", "openai-completions", "anthropic-messages"]);
+const COPILOT_USAGE_TTL_MS = 60_000;
+// Match the editor identity used by pi-ai's GitHub Copilot OAuth provider.
+const COPILOT_HEADERS = {
+	Accept: "application/json",
+	"X-GitHub-Api-Version": "2025-04-01",
+	"User-Agent": "GitHubCopilotChat/0.35.0",
+	"Editor-Version": "vscode/1.107.0",
+	"Editor-Plugin-Version": "copilot-chat/0.35.0",
+	"Copilot-Integration-Id": "vscode-chat",
+};
+const COPILOT_WINDOWS = [
+	["premium_interactions", "Premium requests"],
+	["chat", "Chat"],
+	["completions", "Completions"],
+];
+const quotaCount = new Intl.NumberFormat("en-US", { useGrouping: false, maximumFractionDigits: 2 });
 const clone = (value) => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
 const MESSAGES = {
 	storage: "The saved connection could not be read or written safely. Reopen the app or reconnect after resolving the credential-file problem.",
@@ -19,6 +35,44 @@ const MESSAGES = {
 	interaction: "This sign-in action is no longer available.",
 };
 function publicError(error) { return MESSAGES[error?.code] ?? MESSAGES.unavailable; }
+function quotaNumber(value) {
+	const number = typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : value;
+	return Number.isFinite(number) ? number : null;
+}
+function quotaDate(value) {
+	const time = typeof value === "string" && /^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) ? Date.parse(value) : NaN;
+	return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+async function fetchCopilotUsage({ refresh, enterpriseUrl }) {
+	const domain = enterpriseUrl ?? "github.com";
+	const response = await fetch(`https://api.${domain}/copilot_internal/user`, {
+		headers: { ...COPILOT_HEADERS, Authorization: `token ${refresh}` },
+		cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
+	});
+	if (!response.ok) { await response.body?.cancel(); return null; }
+	const data = await response.json();
+	const resetsAt = quotaDate(data?.quota_reset_date_utc) ?? quotaDate(data?.quota_reset_date);
+	const windows = [];
+	for (const [key, label] of COPILOT_WINDOWS) {
+		const quota = data?.quota_snapshots?.[key];
+		if (!quota || quota.unlimited === true) continue;
+		const entitlement = quotaNumber(quota.entitlement);
+		if (entitlement !== null && entitlement <= 0) continue;
+		const remaining = quotaNumber(quota.quota_remaining) ?? quotaNumber(quota.remaining);
+		const percentRemaining = quotaNumber(quota.percent_remaining);
+		const used = entitlement !== null && remaining !== null ? Math.max(0, entitlement - remaining) : null;
+		const percent = percentRemaining !== null ? 100 - percentRemaining
+			: used !== null && entitlement !== null ? used / entitlement * 100 : null;
+		if (percent === null) continue;
+		const utilization = Math.max(0, Math.min(100, percent));
+		const count = entitlement === null ? null : used ?? entitlement * (utilization / 100);
+		windows.push({
+			label, utilization, resetsAt,
+			...(count !== null ? { detail: quotaCount.format(count) + " of " + quotaCount.format(entitlement) } : {}),
+		});
+	}
+	return windows.length ? { windows, observedAt: new Date().toISOString() } : null;
+}
 /** Resolve the SAME SDK installation as the standalone server, through public exports. */
 async function loadSubscriptionSDK(baseDirectory) {
 	const resolve = createRequire(path.join(baseDirectory, "package.json"));
@@ -48,6 +102,7 @@ function validEndpoint(providerId, auth, credential) {
 /** Main owns durable credentials and refresh. Everything returned by status/snapshot is explicitly projected. */
 function createSubscriptions(options) {
 	let sdk;
+	let copilotUsage;
 	let closed = false, paused = false;
 	const entries = new Map(PROVIDERS.map((providerId) => [providerId, {
 		providerId, state: { version: 1, allowBackgroundUse: true }, disk: options.stores?.[providerId] ?? fileStore(path.join(options.directory, `${providerId}-credentials.json`), providerId),
@@ -169,7 +224,7 @@ function createSubscriptions(options) {
 					attempt.public.prompt = { id, type: prompt.type, message: prompt.message, ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {}), ...(prompt.type === "select" ? { options: clone(prompt.options) } : {}) };
 					abort.signal.addEventListener("abort", stop, { once: true }); prompt.signal?.addEventListener("abort", stop, { once: true }); changed(entry);
 				}),
-			}, { agentName: "LearnHarness" });
+			}, { agentName: "Lumen Study" });
 			if (!active()) throw failure("cancel"); validateCredential(providerId, credential);
 			const auth = await entry.provider.auth.oauth.toAuth(credential);
 			if (!validEndpoint(providerId, auth, credential) || !active()) throw failure("login");
@@ -209,6 +264,21 @@ function createSubscriptions(options) {
 		ready,
 		async snapshot() { await ready; return snapshotNow(); },
 		async status() { await ready; return snapshotNow().statuses; },
+		async usage(providerId) {
+			if (providerId !== "github-copilot") return null;
+			await ready;
+			const entry = entryFor(providerId);
+			if (!statusOf(entry).connected) return null;
+			const { epoch } = entry;
+			if (copilotUsage?.epoch !== epoch || copilotUsage.expires <= Date.now()) {
+				copilotUsage = {
+					epoch, expires: Date.now() + COPILOT_USAGE_TTL_MS,
+					value: fetchCopilotUsage(entry.state.credential).catch(() => null),
+				};
+			}
+			const reading = await copilotUsage.value;
+			return entry.epoch === epoch && statusOf(entry).connected ? reading : null;
+		},
 		login, consent, cancel,
 		async respond(providerId, attemptId, promptId, value) {
 			const entry = entryFor(providerId), attempt = entry.attempt;

@@ -438,19 +438,10 @@ export type DisclosureKind = keyof typeof DISCLOSURES;
 export const DISCLOSURE_KINDS = Object.keys(DISCLOSURES) as DisclosureKind[];
 
 /** Appearance settings — theme, color overrides, type, markdown emphasis. */
-/** The interface styles (appearance.uiStyle). */
-export const UI_STYLES = ["classic", "claude"] as const;
-export type UiStyle = (typeof UI_STYLES)[number];
-/** A valid stored interface style. */
-export function isUiStyle(value: unknown): value is UiStyle {
-	return typeof value === "string" && (UI_STYLES as readonly string[]).includes(value);
-}
-
 export interface AppearanceSettings {
-	/** The active theme id (core/themes.ts presets or a custom file under
-	 *  THEMES_DIR). Absent or gone = "default". The theme declares the
-	 *  mode (dark/light) — the old `mode`/`lightBackground` keys are no
-	 *  longer read (theme wave, 2026-11-04). */
+	/** The active theme id: "claude-dark" or "claude-light" (core/themes.ts).
+	 *  Absent = Claude Dark; an id from the retired presets resolves to the
+	 *  Claude theme of its mode (core/themes.ts resolveTheme). */
 	theme?: string;
 	/** The background override (null = the theme's). Kept at its pre-theme
 	 *  key so existing records keep their color. */
@@ -458,23 +449,12 @@ export interface AppearanceSettings {
 	/** Per-color overrides on top of the theme (null/absent = the theme's).
 	 *  Preserved across theme switches. Bold/italic live in mdRendering. */
 	colors?: AppearanceColorOverrides;
-	/** The main reading font (everything that is Source Sans 3 today), by
-	 *  name — user-chosen from installed fonts. null = Source Sans 3. */
-	fontFamily?: string | null;
 	/** Reading font size in px (12–24, default 16). Headings render as
 	 *  multiples of this, so one knob scales the document coherently. */
 	proseFontSize?: number;
 	/** Permit normal font ligatures in code (including inline code and code editors). Default false; prose is unaffected. */
 	codeLigatures?: boolean;
-	/** Session names in CMU Serif (default true — today's look). Inert
-	 *  while uiStyle is "claude" (that style sets title fonts itself). */
-	sessionNameSerif?: boolean;
-	/** Interface style: "classic" (default — mono chrome, uppercase labels)
-	 *  or "claude" (sans chrome, sentence case, rounded cards; the
-	 *  html.lh-style-claude layer in app/claude-style.css). Independent of
-	 *  the theme, which only sets colors. */
-	uiStyle?: UiStyle;
-	/** Single-line monospace rows in the session sidebar. Default false. */
+	/** Single-line rows in the session sidebar. Default false. */
 	compactSessionList?: boolean;
 	/** Session transcript maximum width in rem (TRANSCRIPT_WIDTH_MIN_REM–
 	 *  TRANSCRIPT_WIDTH_MAX_REM, even steps). Absent = Full (no cap). Caps
@@ -572,6 +552,16 @@ export interface CompactionSettings {
 	/** Use saved output usage for replayable same-model Responses reasoning.
 	 *  Absent = false: preserve the original readable-content heuristic. */
 	includeReasoning?: boolean;
+	/** IDLE TIDY (owner, 2026-12-05): once a session has waited idleMinutes
+	 *  after its last turn, flush the graph extraction and memory update
+	 *  below their chunk budgets and compact when the projected context is
+	 *  over idleThresholdTokens (or the main threshold, whichever is lower).
+	 *  Absent = on, 30 minutes, 100k. */
+	idleTidy?: boolean;
+	/** Minutes after a turn settles before the session counts as idle (≥ 1). */
+	idleMinutes?: number;
+	/** The idle compaction trigger, floored like thresholdTokens. */
+	idleThresholdTokens?: number;
 }
 
 /**
@@ -646,11 +636,8 @@ export interface FactorySettings {
 		theme: string;
 		background: string | null;
 		colors: AppearanceColorOverrides;
-		fontFamily: string | null;
 		proseFontSize: number;
 		codeLigatures: boolean;
-		sessionNameSerif: boolean;
-		uiStyle: UiStyle;
 		compactSessionList: boolean;
 		/** null = Full (no transcript cap). */
 		transcriptMaxWidth: number | null;
@@ -673,14 +660,11 @@ export const FACTORY_SETTINGS: FactorySettings = {
 	general: { autoUpdate: true },
 	dictation: { language: "en" },
 	appearance: {
-		theme: "default",
+		theme: "claude-dark",
 		background: null, // null = the active theme's background
 		colors: {}, // no overrides: every color is the theme's
-		fontFamily: null, // Source Sans 3
 		proseFontSize: 16,
 		codeLigatures: false,
-		sessionNameSerif: true,
-		uiStyle: "classic",
 		compactSessionList: false,
 		transcriptMaxWidth: null, // Full
 		adaptiveQuestions: true,
@@ -690,7 +674,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		) as Record<DisclosureKind, boolean>,
 	},
 	graph: { enabled: true, rendering: true, extractionChunkTokens: 4096 },
-	compaction: { thresholdTokens: 400_000, includeReasoning: false }, // = DEFAULT_COMPACTION_THRESHOLD_TOKENS (core/compaction.ts)
+	compaction: { thresholdTokens: 400_000, includeReasoning: false, idleTidy: true, idleMinutes: 30, idleThresholdTokens: 100_000 }, // = DEFAULT_COMPACTION_THRESHOLD_TOKENS (core/compaction.ts)
 	memory: {
 		enabled: true,
 		autoUpdate: true,
@@ -945,17 +929,11 @@ function sanitizeAppearance(raw: Record<string, unknown>): AppearanceSettings {
 		}
 		out.colors = colors;
 	}
-	if (raw.fontFamily !== undefined) {
-		out.fontFamily = typeof raw.fontFamily === "string" && raw.fontFamily.trim() ? raw.fontFamily : null;
-	}
 	if (typeof raw.proseFontSize === "number" && Number.isFinite(raw.proseFontSize)) {
 		out.proseFontSize = clamp(Math.round(raw.proseFontSize), PROSE_FONT_MIN, PROSE_FONT_MAX);
 	}
 	const codeLigatures = boolOrDrop(raw.codeLigatures);
 	if (codeLigatures !== undefined) out.codeLigatures = codeLigatures;
-	const sessionNameSerif = boolOrDrop(raw.sessionNameSerif);
-	if (sessionNameSerif !== undefined) out.sessionNameSerif = sessionNameSerif;
-	if (isUiStyle(raw.uiStyle)) out.uiStyle = raw.uiStyle;
 	const compactSessionList = boolOrDrop(raw.compactSessionList);
 	if (compactSessionList !== undefined) out.compactSessionList = compactSessionList;
 	// Invalid widths drop on read (= Full); the PUT parser rejects them.
@@ -1006,6 +984,8 @@ function sanitizeGraph(raw: Record<string, unknown>): GraphSettings {
  *  factory default resolves at read time). Exported for the PUT parser's
  *  reject-with-rationale (the graph chunk-budget precedent). */
 export const COMPACTION_THRESHOLD_FLOOR = 32_000;
+/** The idle delay's floor, in minutes. */
+export const IDLE_MINUTES_FLOOR = 1;
 
 function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	const out: CompactionSettings = {};
@@ -1014,6 +994,16 @@ function sanitizeCompaction(raw: Record<string, unknown>): CompactionSettings {
 	const rawTokens = raw.thresholdTokens;
 	if (typeof rawTokens === "number" && Number.isFinite(rawTokens) && rawTokens > 0) {
 		out.thresholdTokens = Math.max(COMPACTION_THRESHOLD_FLOOR, Math.floor(rawTokens));
+	}
+	const idleTidy = boolOrDrop(raw.idleTidy);
+	if (idleTidy !== undefined) out.idleTidy = idleTidy;
+	const rawMinutes = raw.idleMinutes;
+	if (typeof rawMinutes === "number" && Number.isFinite(rawMinutes) && rawMinutes > 0) {
+		out.idleMinutes = Math.max(IDLE_MINUTES_FLOOR, Math.round(rawMinutes));
+	}
+	const rawIdleTokens = raw.idleThresholdTokens;
+	if (typeof rawIdleTokens === "number" && Number.isFinite(rawIdleTokens) && rawIdleTokens > 0) {
+		out.idleThresholdTokens = Math.max(COMPACTION_THRESHOLD_FLOOR, Math.floor(rawIdleTokens));
 	}
 	return out;
 }

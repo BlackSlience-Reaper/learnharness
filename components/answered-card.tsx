@@ -3,7 +3,8 @@
 import { QuestionAttachmentList } from "@/components/question-attachments";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ConfidenceRail } from "@/components/confidence-rail";
-import { GlyphMark } from "@/components/ui/glyph-mark";
+import { GlyphMark, markDrawMs, type MarkKind } from "@/components/ui/glyph-mark";
+import { isAnswerFresh, retireFreshAnswer } from "@/components/fresh-answers";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
 import { ThinkingBlock } from "@/components/thinking-block";
@@ -92,6 +93,13 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 	const source = sourceMark(sourceMessageId);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
 	const [whyOpen, setWhyOpen] = useDisclosure("why"); // the tucked explanation (predictions, owner 2026-10-03)
+	// Just submitted: the grading animates once (owner, 2026-12-05).
+	const [fresh] = useState(() => isAnswerFresh(toolCallId));
+	useEffect(() => {
+		if (!fresh) return;
+		const timer = setTimeout(() => retireFreshAnswer(toolCallId), 2500);
+		return () => clearTimeout(timer);
+	}, [fresh, toolCallId]);
 
 	// ADAPT QUESTION LAYOUT on the record (owner, session-appearance-layout):
 	// an answered question gets two columns exactly when its question card
@@ -208,6 +216,25 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 	const finalAnswer = isExplain && answer.format === "numeric" ? (parseExplainInput(input) as { finalAnswer?: string } | undefined)?.finalAnswer?.trim() : undefined;
 	const selectedIdx = new Set(answer.answers.map((a) => a.index));
 	const correctIdx = new Set(answer.correctIndices ?? []);
+	// The marking order when it animates: his own choices first, then the
+	// right answers he missed, one after another; the badge pops last.
+	const MARK_STEP_MS = 120;
+	const markDelay = new Map<number, number>();
+	let markEnd = 0;
+	const explainMark: MarkKind | undefined = isExplain && typeof answer.correct === "boolean" && !gaveUp && !answer.dontKnow && answer.text
+		? (answer.correct ? "check" : "x") : undefined;
+	if (fresh) {
+		const marked = isQuiz ? [
+			...(answer.options ?? []).filter((opt) => selectedIdx.has(opt.index)),
+			...(answer.options ?? []).filter((opt) => !selectedIdx.has(opt.index) && correctIdx.has(opt.index)),
+		] : [];
+		for (const opt of marked) {
+			markDelay.set(opt.index, markEnd);
+			markEnd += markDrawMs(correctIdx.has(opt.index) ? "check" : "x") + MARK_STEP_MS;
+		}
+		if (explainMark) markEnd = markDrawMs(explainMark) + MARK_STEP_MS;
+	}
+	const pop = fresh ? { className: "lh-badge-pop", style: { "--lh-pop-delay": `${markEnd}ms` } as CSSProperties } : {};
 	// The question's own context rides the ORIGINAL CALL, not the answer
 	// snapshot (owner, 2026-10-12): the details line — and, for ask
 	// questions, option descriptions — re-render from the persisted
@@ -255,9 +282,9 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 					(answer.dontKnow ? (
 						<StatusBadge text="didn't know" />
 					) : answer.correct ? (
-						<StatusBadge text={answer.questionType === "challenge" && hintCount > 0 ? `correct · ${hintCount} ${hintCount === 1 ? "hint" : "hints"}` : "correct"} color="var(--lh-success)" />
+						<StatusBadge text={answer.questionType === "challenge" && hintCount > 0 ? `correct · ${hintCount} ${hintCount === 1 ? "hint" : "hints"}` : "correct"} color="var(--lh-success)" {...pop} />
 					) : (
-						<StatusBadge text="incorrect" color="var(--lh-error)" />
+						<StatusBadge text="incorrect" color="var(--lh-error)" {...pop} />
 					))}
 			</div>
 			{/* The question's attachments (owner 2026-12-02): above its text,
@@ -282,6 +309,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 						const sel = selectedIdx.has(opt.index);
 						const key = isQuiz && correctIdx.has(opt.index);
 						const letter = optionLetters.get(opt.index);
+						const delay = markDelay.get(opt.index);
 						return (
 							<div
 								key={opt.index}
@@ -291,7 +319,9 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 									sel && !key && isQuiz && "border-error/60 bg-error/10",
 									sel && !isQuiz && "border-primary bg-accent",
 									!sel && key && "border-success/40",
+									delay !== undefined && "lh-answer-tint",
 								)}
+								style={delay !== undefined ? { "--lh-tint-delay": `${delay + 160}ms` } as CSSProperties : undefined}
 							>
 								{letter && <span data-option-letter={letter} className="w-3 shrink-0 text-center text-xs font-medium text-muted-foreground/70">{letter}</span>}
 								{isQuiz && (
@@ -309,7 +339,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 									>
 										{/* Owner round 8: a touch smaller than the text (size-4→size-3.5,
 											   ≈14px vs the 16px row) while centered. */}
-										{(key || sel) && <GlyphMark kind={key ? "check" : "x"} className="size-3.5" />}
+										{(key || sel) && <GlyphMark kind={key ? "check" : "x"} className="size-3.5" drawDelayMs={delay} />}
 									</span>
 								)}
 								<span data-answered-option-label="" className={cn(!sel && "text-muted-foreground")} {...source}>
@@ -340,7 +370,15 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 				</div>
 			)}
 
-			{answer.text && <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>}
+			{answer.text && (explainMark ? (
+				// A graded typed answer carries its verdict mark, like a quiz option (owner, 2026-12-05).
+				<div className="mt-2 flex items-start gap-2">
+					<span aria-hidden data-mark={explainMark} className={cn("flex h-[1lh] shrink-0 items-center", explainMark === "check" ? "text-success" : "text-error")}>
+						<GlyphMark kind={explainMark} className="size-3.5" drawDelayMs={fresh ? 0 : undefined} />
+					</span>
+					<div className="lh-prose min-w-0 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>
+				</div>
+			) : <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>)}
 			{graded?.feedback && <div data-testid="grader-feedback" className="mt-1.5 text-sm text-muted-foreground" {...source}><GraderFeedback>{graded.feedback}</GraderFeedback></div>}
 			{grade && "error" in grade && <div data-testid="not-graded" className="mt-1.5 text-xs text-muted-foreground">Not graded automatically</div>}
 			<SubmittedImages images={answer.images?.answer} />

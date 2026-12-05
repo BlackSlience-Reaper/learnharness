@@ -34,6 +34,11 @@ Check the latest turn for three kinds of problem:
 2. presentation: the learner sees something broken although nothing reported an error. Raw LaTeX or markup shown as text, an unclosed code fence or math delimiter, a reference to a figure, table or attachment that is not there, an empty or cut-off message, a question whose options or figure are missing.
 3. content: the teaching is wrong. A formula, symbol or sign that contradicts the source material or what was established earlier in the session, an arithmetic or algebra error, a factual error, a question whose stated answer, options and explanation do not agree with each other.
 
+Give every finding a severity, judged by what it does to the learner right now:
+- error: the learner cannot go on correctly. Every listed render failure; a question that cannot be answered as shown (options or figure missing, or its stated answer contradicting its own options); a wrong formula, fact or step the learner is being asked to use in this step.
+- warning: something is wrong or broken, but the learner can go on: a wrong formula or fact mentioned in passing, a broken part the current step does not need.
+- tip: minor: inconsistent notation, a slightly-off detail, a small slip that does not change the result.
+
 Rules:
 - Report only what you can point to, and quote the exact text. If you are not sure something is wrong, leave it out: a false alarm costs the learner more than a missed detail.
 - Do not report style, wording, teaching approach, level of detail, or anything you would simply have done differently.
@@ -52,6 +57,9 @@ const submitReviewInput = Type.Object({
 		category: Type.Union([Type.Literal("render"), Type.Literal("presentation"), Type.Literal("content")], {
 			description: "render: a listed render failure. presentation: shown broken without an error. content: the teaching is wrong.",
 		}),
+		severity: Type.Union([Type.Literal("error"), Type.Literal("warning"), Type.Literal("tip")], {
+			description: "error: the learner cannot go on correctly. warning: wrong or broken, but the learner can go on. tip: minor.",
+		}),
 		summary: Type.String({ minLength: 1, description: "One sentence naming the problem, in the learner's language." }),
 		detail: Type.String({ minLength: 1, description: "What is wrong, the exact text it is in, and how to fix it." }),
 	}), { description: "Every problem found, render failures first and in the order they were listed. Empty when the turn is fine." }),
@@ -66,10 +74,12 @@ export function teachingAssistantTools(): Record<string, AgentTool<any>> {
 function fillFindings(input: { findings?: unknown }): AssistantFinding[] {
 	const out: AssistantFinding[] = [];
 	for (const item of Array.isArray(input.findings) ? input.findings : []) {
-		const { category, summary, detail } = (item ?? {}) as Record<string, unknown>;
+		const { category, severity, summary, detail } = (item ?? {}) as Record<string, unknown>;
 		if (category !== "render" && category !== "presentation" && category !== "content") continue;
 		if (typeof summary !== "string" || !summary.trim() || typeof detail !== "string" || !detail.trim()) continue;
-		out.push({ category, summary: summary.trim(), detail: detail.trim() });
+		// A weak model that leaves the severity out: a render failure is an error, the rest a warning.
+		const picked = severity === "error" || severity === "warning" || severity === "tip" ? severity : category === "render" ? "error" : "warning";
+		out.push({ category, severity: picked, summary: summary.trim(), detail: detail.trim() });
 	}
 	return out;
 }

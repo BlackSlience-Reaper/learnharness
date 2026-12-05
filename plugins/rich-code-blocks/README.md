@@ -24,9 +24,11 @@ Rendered SVGs have no plugin background: the transcript shows through. Neutral
 text and linework follow the app's **Text** color (`--foreground`), including Text
 color overrides, in all three families. This includes the chemistry renderer's
 neutral carbon/hydrogen ink. There is no separate Ink color setting.
-Colored atoms and explicitly colored diagram elements remain colored. Intentional
-white fills, authored gradients/patterns and functional masks are preserved, not
-blanket-erased or inverted. A background deliberately drawn inside a TikZ diagram
+Colored atoms and explicitly colored diagram elements remain colored. Pure white
+paint (legend boxes, label backgrounds that knock out lines, hollow markers)
+follows the app's background (`--background`), so Text-colored labels on it stay
+readable in dark themes. Authored gradients/patterns and functional masks keep
+their original colors, white included. A background deliberately drawn inside a TikZ diagram
 is still part of that diagram; the plugin does not guess which shapes to delete.
 No blend modes or inversion filters are used.
 

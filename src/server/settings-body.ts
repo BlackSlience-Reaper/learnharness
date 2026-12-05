@@ -30,7 +30,7 @@ import type {
 	ModelSlot,
 	RoleModelOverride,
 } from "../core/settings.ts";
-import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, DISCLOSURE_KINDS, EXTRACTION_CHUNK_TOKENS_FLOOR, MEMORY_UPDATE_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, isUiStyle, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM, UI_STYLES } from "../core/settings.ts";
+import { BACKGROUND_MODEL_ROLES, CACHE_RETENTIONS, COMPACTION_THRESHOLD_FLOOR, CUSTOM_MODEL_PIN_FLOOR, DISCLOSURE_KINDS, EXTRACTION_CHUNK_TOKENS_FLOOR, IDLE_MINUTES_FLOOR, MEMORY_UPDATE_CHUNK_TOKENS_FLOOR, isTranscriptMaxWidth, MODEL_SLOTS, TRANSCRIPT_WIDTH_MAX_REM, TRANSCRIPT_WIDTH_MIN_REM } from "../core/settings.ts";
 import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
@@ -249,8 +249,8 @@ function parseHexOrNull(value: unknown, field: string): { color?: string | null;
 	return { color: value };
 }
 
-/** appearance: { theme?, background?, colors?, fontFamily?,
- *  proseFontSize?, codeLigatures?, sessionNameSerif?, uiStyle?, compactSessionList?, mdRendering?,
+/** appearance: { theme?, background?, colors?,
+ *  proseFontSize?, codeLigatures?, compactSessionList?, mdRendering?,
  *  expandByDefault? } —
  *  `theme` is shape-checked here (slug); whether it EXISTS is the route's check. */
 export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<AppearanceSettings> {
@@ -280,12 +280,6 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 		}
 		settings.colors = out;
 	}
-	if (raw.fontFamily !== undefined) {
-		if (raw.fontFamily !== null && (typeof raw.fontFamily !== "string" || !raw.fontFamily.trim())) {
-			return { ok: false, error: "fontFamily must be a non-empty string or null" };
-		}
-		settings.fontFamily = raw.fontFamily as string | null;
-	}
 	if (raw.proseFontSize !== undefined) {
 		if (
 			typeof raw.proseFontSize !== "number" ||
@@ -302,18 +296,6 @@ export function parseAppearanceSettingsBody(body: unknown): SettingsBodyResult<A
 			return { ok: false, error: "codeLigatures must be a boolean" };
 		}
 		settings.codeLigatures = raw.codeLigatures;
-	}
-	if (raw.sessionNameSerif !== undefined) {
-		if (typeof raw.sessionNameSerif !== "boolean") {
-			return { ok: false, error: "sessionNameSerif must be a boolean" };
-		}
-		settings.sessionNameSerif = raw.sessionNameSerif;
-	}
-	if (raw.uiStyle !== undefined) {
-		if (!isUiStyle(raw.uiStyle)) {
-			return { ok: false, error: `uiStyle must be one of: ${UI_STYLES.join(", ")}` };
-		}
-		settings.uiStyle = raw.uiStyle;
 	}
 	if (raw.compactSessionList !== undefined) {
 		if (typeof raw.compactSessionList !== "boolean") {
@@ -499,6 +481,28 @@ export function parseCompactionSettingsBody(body: unknown): SettingsBodyResult<C
 			};
 		}
 		settings.thresholdTokens = floored;
+	}
+	if (raw.idleTidy !== undefined) {
+		if (typeof raw.idleTidy !== "boolean") return { ok: false, error: "idleTidy must be true or false" };
+		settings.idleTidy = raw.idleTidy;
+	}
+	if (raw.idleMinutes !== undefined) {
+		if (typeof raw.idleMinutes !== "number" || !Number.isFinite(raw.idleMinutes)) {
+			return { ok: false, error: "idleMinutes must be a number" };
+		}
+		const minutes = Math.round(raw.idleMinutes);
+		if (minutes < IDLE_MINUTES_FLOOR) return { ok: false, error: `idleMinutes must be at least ${IDLE_MINUTES_FLOOR}` };
+		settings.idleMinutes = minutes;
+	}
+	if (raw.idleThresholdTokens !== undefined) {
+		if (typeof raw.idleThresholdTokens !== "number" || !Number.isFinite(raw.idleThresholdTokens)) {
+			return { ok: false, error: "idleThresholdTokens must be a number" };
+		}
+		const floored = Math.floor(raw.idleThresholdTokens);
+		if (floored < COMPACTION_THRESHOLD_FLOOR) {
+			return { ok: false, error: `idleThresholdTokens must be at least ${COMPACTION_THRESHOLD_FLOOR}` };
+		}
+		settings.idleThresholdTokens = floored;
 	}
 	return { ok: true, settings };
 }

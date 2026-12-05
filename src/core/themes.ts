@@ -1,15 +1,12 @@
 /**
- * THEMES (theme wave, 2026-11-04): the color vocabulary the user picks,
- * imports and exports, and its translation into the shadcn tokens the
- * components already consume. Pure and browser-safe: the layout (first
- * paint), the provider, the Settings section and the themes API share it.
+ * THEMES: the color vocabulary and its translation into the shadcn tokens
+ * the components consume. Pure and browser-safe: the layout (first paint),
+ * the provider and the Settings section share it.
  *
  * A theme is 12 hex colors plus the variant it renders as (dark/light).
- * Built-in presets live here; custom ones are JSON files under
- * config.THEMES_DIR (the ThemeStore port). The settings record names the
- * active theme by id and carries per-color OVERRIDES that survive every
- * theme switch (owner ruling: losing user config is worse than an odd
- * combination).
+ * Two built-ins (Claude Dark, Claude Light; Claude UI wave, 2026-12-05).
+ * The settings record names the active theme by id and carries per-color
+ * OVERRIDES that survive every theme switch.
  */
 
 import type { AppearanceSettings } from "./settings.ts";
@@ -60,22 +57,13 @@ export type ColorOverrideKey = (typeof COLOR_OVERRIDE_KEYS)[number];
 /** `appearance.colors`: hex wins over the theme; null/absent = the theme's color. */
 export type AppearanceColorOverrides = Partial<Record<ColorOverrideKey, string | null>>;
 
-/** The file / JSON shape (import and export). */
-export interface ThemeFile {
+/** A theme: its name, the variant it renders as, and its 12 colors. */
+export interface Theme {
+	id: string;
 	name: string;
 	mode: ThemeMode;
 	colors: ThemeColors;
 }
-
-/** A theme in the catalog: a preset (`builtin`) or an imported file,
- *  addressed by its slug id. */
-export interface Theme extends ThemeFile {
-	id: string;
-	builtin: boolean;
-}
-
-/** The theme a record without `appearance.theme` renders. */
-export const DEFAULT_THEME_ID = "default";
 
 /** #rgb / #rrggbb (case-insensitive). Mirrors settings.isHexColor without
  *  importing it (settings.ts imports this module's types). */
@@ -83,148 +71,64 @@ function isHex(value: unknown): value is string {
 	return typeof value === "string" && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value);
 }
 
-/** Validate an imported theme: `{ ok: false, error }` names the first bad
- *  field so the import card can say what is wrong. Unknown keys drop. */
-export function parseThemeFile(raw: unknown): { ok: true; theme: ThemeFile } | { ok: false, error: string } {
-	if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { ok: false, error: "theme must be a JSON object" };
-	const r = raw as Record<string, unknown>;
-	if (typeof r.name !== "string" || !r.name.trim()) return { ok: false, error: "name must be a non-empty string" };
-	if (!themeIdFromName(r.name)) return { ok: false, error: "name must contain a letter or digit" };
-	if (r.mode !== "dark" && r.mode !== "light") return { ok: false, error: 'mode must be "dark" or "light"' };
-	if (!r.colors || typeof r.colors !== "object" || Array.isArray(r.colors)) {
-		return { ok: false, error: "colors must be an object" };
-	}
-	const c = r.colors as Record<string, unknown>;
-	const colors = {} as ThemeColors;
-	for (const key of THEME_COLOR_KEYS) {
-		if (!isHex(c[key])) return { ok: false, error: `colors.${key} must be a #hex color` };
-		colors[key] = c[key];
-	}
-	return { ok: true, theme: { name: r.name.trim(), mode: r.mode, colors } };
-}
-
-/** The sanitizer form: the theme, or null when anything is off. */
-export function sanitizeThemeFile(raw: unknown): ThemeFile | null {
-	const parsed = parseThemeFile(raw);
-	return parsed.ok ? parsed.theme : null;
-}
-
-/** "Rosé Pine Moon" → "rose-pine-moon". Empty when nothing survives. */
-export function themeIdFromName(name: string): string {
-	return name
-		.normalize("NFD")
-		.replace(/[̀-ͯ]/g, "")
-		.toLowerCase()
-		.replace(/[^a-z0-9]+/g, "-")
-		.slice(0, 64)
-		.replace(/^-+|-+$/g, "");
-}
-
-/** Valid theme ids: the slug grammar themeIdFromName produces. */
+/** Valid stored theme ids: a lowercase slug. Unknown slugs still resolve
+ *  (resolveTheme), so a record written by an older version stays readable. */
 export function isThemeId(value: unknown): value is string {
 	return typeof value === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && value.length <= 64;
 }
 
-function builtin(name: string, mode: ThemeMode, c: ThemeColors): Theme {
-	return { id: themeIdFromName(name), name, mode, colors: c, builtin: true };
-}
-
-/** The presets, in grid order. Default = the app's original dark palette
- *  (app/globals.css carries it as literals; tests pin the two equal).
- *  Catppuccin: base/surface0/surface1, mauve accent, lavender/pink/peach
- *  emphasis; Latte takes mantle/surface0 instead, because surface0 on a
- *  light page reads as a heavy gray slab, and Frappé's bold is flamingo
- *  (owner, 2026-11-04).
- *  Rosé Pine: base/surface/highlight-med, iris accent, iris/rose/gold
- *  emphasis. Gruvbox Dark: medium (bg0/bg0_s/bg2) with the bright
- *  accents; orange accent, blue/purple/aqua emphasis. Ivory: warm ivory
- *  page, terracotta accent, blue/green/clay emphasis. Pastel: a gray-cream
- *  page with soft green, purple and orange inks. NvChad Onedark: base46's
- *  onedark. */
+/** The two themes (Claude UI wave, 2026-12-05), taken from the Claude
+ *  desktop app: a warm charcoal and a cream page, one clay accent. Bold
+ *  is the strongest ink, italic the body ink, inline code a clay tone. */
 export const BUILTIN_THEMES: readonly Theme[] = [
 	{
-		id: DEFAULT_THEME_ID,
-		name: "Default",
+		id: "claude-dark",
+		name: "Claude Dark",
 		mode: "dark",
-		builtin: true,
 		colors: {
-			background: "#141414", surface: "#1c1c1c", border: "#434343", text: "#e6e6e6", textMuted: "#8d8d8d",
-			accent: "#8d8d8d", bold: "#e6e6e6", italic: "#e6e6e6", code: "#e6e6e6",
-			error: "#ef4444", success: "#22c55e", warning: "#f59e0b",
+			background: "#262624", surface: "#30302e", border: "#3e3d39", text: "#faf9f5", textMuted: "#a6a39a",
+			accent: "#d97757", bold: "#ffffff", italic: "#faf9f5", code: "#e0876a",
+			error: "#e07a6f", success: "#6fbf86", warning: "#e2b04a",
 		},
 	},
-	builtin("Catppuccin Latte", "light", {
-		background: "#eff1f5", surface: "#e6e9ef", border: "#ccd0da", text: "#4c4f69", textMuted: "#6c6f85",
-		accent: "#8839ef", bold: "#7287fd", italic: "#ea76cb", code: "#fe640b",
-		error: "#d20f39", success: "#40a02b", warning: "#df8e1d",
-	}),
-	builtin("Catppuccin Frappé", "dark", {
-		background: "#303446", surface: "#414559", border: "#51576d", text: "#c6d0f5", textMuted: "#a5adce",
-		accent: "#ca9ee6", bold: "#eebebe", italic: "#f4b8e4", code: "#ef9f76",
-		error: "#e78284", success: "#a6d189", warning: "#e5c890",
-	}),
-	builtin("Catppuccin Macchiato", "dark", {
-		background: "#24273a", surface: "#363a4f", border: "#494d64", text: "#cad3f5", textMuted: "#a5adcb",
-		accent: "#c6a0f6", bold: "#b7bdf8", italic: "#f5bde6", code: "#f5a97f",
-		error: "#ed8796", success: "#a6da95", warning: "#eed49f",
-	}),
-	builtin("Catppuccin Mocha", "dark", {
-		background: "#1e1e2e", surface: "#313244", border: "#45475a", text: "#cdd6f4", textMuted: "#a6adc8",
-		accent: "#cba6f7", bold: "#b4befe", italic: "#f5c2e7", code: "#fab387",
-		error: "#f38ba8", success: "#a6e3a1", warning: "#f9e2af",
-	}),
-	builtin("Rosé Pine", "dark", {
-		background: "#191724", surface: "#1f1d2e", border: "#403d52", text: "#e0def4", textMuted: "#908caa",
-		accent: "#c4a7e7", bold: "#c4a7e7", italic: "#ebbcba", code: "#f6c177",
-		error: "#eb6f92", success: "#9ccfd8", warning: "#f6c177",
-	}),
-	builtin("Rosé Pine Dawn", "light", {
-		background: "#faf4ed", surface: "#fffaf3", border: "#dfdad9", text: "#575279", textMuted: "#797593",
-		accent: "#907aa9", bold: "#907aa9", italic: "#d7827e", code: "#ea9d34",
-		error: "#b4637a", success: "#56949f", warning: "#ea9d34",
-	}),
-	builtin("Gruvbox Dark", "dark", {
-		background: "#282828", surface: "#32302f", border: "#504945", text: "#ebdbb2", textMuted: "#a89984",
-		accent: "#fe8019", bold: "#83a598", italic: "#d3869b", code: "#8ec07c",
-		error: "#fb4934", success: "#b8bb26", warning: "#fabd2f",
-	}),
-	builtin("Ivory", "light", {
-		background: "#faf9f5", surface: "#f0eee6", border: "#e0ddd2", text: "#3d3d3a", textMuted: "#83827d",
-		accent: "#d97757", bold: "#3266c9", italic: "#3f8f6b", code: "#c4613f",
-		error: "#c43d3d", success: "#3f8f6b", warning: "#b8822a",
-	}),
-	builtin("Pastel", "light", {
-		background: "#f2f0e8", surface: "#e8e6dc", border: "#d6d3c6", text: "#4a4842", textMuted: "#8f8b80",
-		accent: "#4f8a46", bold: "#4f8a46", italic: "#8a5cb5", code: "#b8623b",
-		error: "#c0533f", success: "#4f8a46", warning: "#b8862c",
-	}),
-	builtin("NvChad Onedark", "dark", {
-		background: "#1e222a", surface: "#282c34", border: "#42464e", text: "#abb2bf", textMuted: "#565c64",
-		accent: "#61afef", bold: "#c882e7", italic: "#a3b8ef", code: "#e7c787",
-		error: "#e06c75", success: "#98c379", warning: "#e7c787",
-	}),
+	{
+		id: "claude-light",
+		name: "Claude Light",
+		mode: "light",
+		colors: {
+			background: "#faf9f5", surface: "#f0eee6", border: "#e0ddd2", text: "#3d3d3a", textMuted: "#83827d",
+			accent: "#d97757", bold: "#141413", italic: "#3d3d3a", code: "#c4613f",
+			error: "#c64545", success: "#3f8f6b", warning: "#b8822a",
+		},
+	},
 ];
 
-/** The app's original dark palette, and the fallback for a missing id. */
+/** The theme a record without `appearance.theme` renders. */
+export const DEFAULT_THEME_ID = "claude-dark";
+/** Claude Dark: the default, and the fallback for an unknown dark id. */
 export const DEFAULT_THEME: Theme = BUILTIN_THEMES[0]!;
+const CLAUDE_LIGHT: Theme = BUILTIN_THEMES[1]!;
 
-/** Preset ids are reserved: imports never take them, DELETE refuses them. */
+/** Light presets of earlier versions: a record still naming one renders
+ *  Claude Light; every other retired or unknown id renders Claude Dark. */
+const RETIRED_LIGHT_IDS: ReadonlySet<string> = new Set(["catppuccin-latte", "rose-pine-dawn", "ivory", "pastel"]);
+
+/** A built-in id (the only ids a write may select). */
 export function isBuiltinThemeId(id: string): boolean {
 	return BUILTIN_THEMES.some((t) => t.id === id);
 }
 
-/** The active theme: the record's id among builtins and customs, or
- *  Default when the id is absent or its file is gone. */
-export function resolveTheme(id: string | null | undefined, customs: readonly Theme[] = []): Theme {
+/** The active theme for a stored id (see RETIRED_LIGHT_IDS). */
+export function resolveTheme(id: string | null | undefined): Theme {
 	if (!id) return DEFAULT_THEME;
-	return BUILTIN_THEMES.find((t) => t.id === id) ?? customs.find((t) => t.id === id) ?? DEFAULT_THEME;
+	return BUILTIN_THEMES.find((t) => t.id === id) ?? (RETIRED_LIGHT_IDS.has(id) ? CLAUDE_LIGHT : DEFAULT_THEME);
 }
 
 /** The single place the two override homes merge onto the theme: the
  *  legacy keys (`background`, `mdRendering.boldColor/italicColor`) and
  *  `colors`. A null/absent override = the theme's color. */
 export function effectiveColors(
-	theme: ThemeFile,
+	theme: Theme,
 	appearance: Pick<AppearanceSettings, "background" | "colors" | "mdRendering"> | undefined,
 ): ThemeColors {
 	const out: ThemeColors = { ...theme.colors };
@@ -283,11 +187,8 @@ export function themeVars(c: ThemeColors, mode: ThemeMode): Record<string, strin
 		"--lh-error": c.error,
 		"--lh-success": c.success,
 		"--lh-warning": c.warning,
+		// The teaching assistant's tip color: one blue per mode, beside the
+		// theme's error and warning (not a theme color of its own).
+		"--lh-info": mode === "dark" ? "#7aa7e0" : "#3f72b8",
 	};
-}
-
-/** Export: the active theme with every override applied — importing the
- *  file back reproduces exactly what is on screen. */
-export function exportThemeFile(theme: ThemeFile, appearance: AppearanceSettings | undefined): ThemeFile {
-	return { name: theme.name, mode: theme.mode, colors: effectiveColors(theme, appearance) };
 }

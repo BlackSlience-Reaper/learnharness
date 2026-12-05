@@ -31,6 +31,7 @@ async function subscriptionControl(command, controller) {
 		if (!PROVIDERS.includes(command.providerId)) throw new Error();
 		const id = command.providerId;
 		switch (command.op) {
+			case "usage": return await controller.usage(id);
 			case "login": return await controller.login(id, command.enabled);
 			case "cancel": return controller.cancel(id);
 			case "respond": return await controller.respond(id, command.attemptId, command.promptId, command.value);

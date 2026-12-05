@@ -7,8 +7,10 @@ import { ModelControl, catalogLimits, useModelCatalog } from "@/components/model
 import { usePopoverDismiss } from "@/components/popover-dismiss";
 import { INTERACTION_LAYER_Z_BASE } from "@/components/host-dialog";
 
-export function formatContextMeasurement(tokens: number | null, limit: number | null): string {
-	const numerator = tokens === null ? "?" : formatTokens(tokens);
+/** estimate: the compaction marker's own estimate, used only while there is
+ * no reading; shown with "~" so it never passes for a measurement. */
+export function formatContextMeasurement(tokens: number | null, limit: number | null, estimate: number | null = null): string {
+	const numerator = tokens !== null ? formatTokens(tokens) : estimate !== null ? `~${formatTokens(estimate)}` : "?";
 	return limit === null ? numerator : `${numerator} / ${formatTokens(limit)}`;
 }
 
@@ -49,11 +51,13 @@ export function expiredRewritesTitle(stats: CacheExpiryStats): string {
  * completed-conversation measurement, never a money-log/summarizer fold or
  * transcript estimate. Its denominator follows the selected model, from the
  * catalog or the session's CLI report; model changes preserve the numerator.
- * Successful compaction clears the numerator and any old CLI report.
+ * Successful compaction clears the numerator and any old CLI report; until
+ * the next reply the numerator is the marker's "~" estimate, if it has one.
  */
 export function StatsBar({
 	turns,
 	contextTokens = null,
+	contextEstimate = null,
 	cliContextWindow = null,
 	pricing,
 	cacheExpiry = null,
@@ -64,6 +68,9 @@ export function StatsBar({
 }: {
 	turns: TurnUsage[];
 	contextTokens?: number | null;
+	/** The latest compaction's estimate (compactionContextEstimate); shown only
+	 *  while contextTokens is null. */
+	contextEstimate?: number | null;
 	cliContextWindow?: ReturnType<typeof cliContextWindowOf>;
 	pricing?: SessionPricing;
 	/** Expired-cache rewrites over the session transcript (core/cache-expiry);
@@ -105,7 +112,7 @@ export function StatsBar({
 	const selectedEntry = catalog?.models.find((m) => `${m.provider}:${m.id}` === selectedModel);
 	const servedModel = selectedEntry?.route === CLAUDE_CODE_PROVIDER ? `${CLAUDE_CODE_PROVIDER}:${selectedEntry.id}` : selectedModel;
 	const limit = contextLimitForModel(servedModel, limits, cliContextWindow);
-	const contextLabel = formatContextMeasurement(contextTokens, limit);
+	const contextLabel = formatContextMeasurement(contextTokens, limit, contextEstimate);
 	// Both cache ratios count every recorded call, keep-warm pings included
 	// (as the console does; plan 3.11).
 	const cacheReadShare = useMemo(() => sessionCacheReadShare({ turns }), [turns]);

@@ -4,6 +4,8 @@ import { CLAUDE_CODE_MINIMUM_VERSION, type ClaudeCodeAuthOperation, type ClaudeC
 import { notifySettingsSaved, useSettingsSaved } from "@/components/settings-signal";
 import { Button } from "@/components/ui/button";
 import { Toggle } from "./controls";
+import { SubscriptionRow } from "./subscription-row";
+import { UsageMeters, usageResetLabel, windowHasReset } from "./usage-meters";
 
 export function claudeCodeStatusLabel(status: ClaudeCodeStatus | null): string {
 	switch (status?.state) {
@@ -30,8 +32,8 @@ export function claudeCodeBillingWarning(auth: ClaudeCodeAuthStatus | null): str
 		case "subscription": return null;
 		case "api-key": return "Claude Code is using an API key: usage is billed per token, not to your Claude subscription.";
 		case "third-party": return "Claude Code is using a cloud provider such as Amazon Bedrock: usage is billed by that provider, not to your Claude subscription.";
-		case "token": return "Claude Code is using an access token from its environment. LearnHarness can't tell whether it bills your Claude subscription.";
-		default: return "Claude Code is signed in another way. LearnHarness can't tell whether it bills your Claude subscription.";
+		case "token": return "Claude Code is using an access token from its environment. Lumen Study can't tell whether it bills your Claude subscription.";
+		default: return "Claude Code is signed in another way. Lumen Study can't tell whether it bills your Claude subscription.";
 	}
 }
 
@@ -78,38 +80,11 @@ function resetTime(iso: string): string {
 
 /** "Resets at 2:40 AM" today, "Resets Wednesday 1:00 PM" within the week, else the date. */
 export function claudeCodeResetLabel(iso: string | null, now = new Date()): string | null {
-	if (!iso) return null;
-	const at = new Date(iso);
-	if (Number.isNaN(at.getTime())) return null;
-	if (at.toDateString() === now.toDateString()) return `Resets at ${resetTime(iso)}`;
-	if (at.getTime() - now.getTime() < 6 * 24 * 3600_000) return `Resets ${at.toLocaleDateString("en-US", { weekday: "long" })} ${resetTime(iso)}`;
-	return `Resets ${at.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${resetTime(iso)}`;
-}
-
-/** A reading is from the last Claude Code turn: once its window has reset, it is 0% used. */
-function hasReset(window: ClaudeCodeUsageWindow, now: number): boolean {
-	return window.resetsAt !== null && Date.parse(window.resetsAt) <= now;
-}
-
-function UsageRow({ label, window, now }: { label: string; window: ClaudeCodeUsageWindow; now: number }) {
-	const reset = hasReset(window, now);
-	const used = reset ? 0 : window.utilization === null ? null : Math.round(window.utilization);
-	const full = used !== null && used >= 100;
-	const resetLabel = reset ? null : claudeCodeResetLabel(window.resetsAt, new Date(now));
-	return <div className="grid grid-cols-[minmax(0,10rem)_minmax(0,1fr)_5.5rem] items-center gap-4" data-testid="claude-code-usage-row">
-		<div className="min-w-0">
-			<div className="truncate text-sm text-foreground">{label}</div>
-			{resetLabel && <div className="truncate text-xs text-muted-foreground">{resetLabel}</div>}
-		</div>
-		<div className="h-1.5 overflow-hidden rounded-full bg-foreground/10" role="progressbar" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={used ?? undefined}>
-			<div className={`h-full rounded-full ${full ? "bg-error" : "bg-usage"}`} style={{ width: `${used ?? 0}%` }} />
-		</div>
-		<span className={`text-right text-xs tabular-nums ${full ? "text-error" : "text-muted-foreground"}`}>{used === null ? "—" : `${used}% used`}</span>
-	</div>;
+	return usageResetLabel(iso, now);
 }
 
 /** Plan usage for subscription logins, from the latest Claude Code turn. Hidden before any reading. */
-function ClaudeCodeUsagePanel({ plan, check }: { plan: string | null; check: number }) {
+function ClaudeCodeUsagePanel({ check }: { check: number }) {
 	const [usage, setUsage] = useState<ClaudeCodeUsage | null>(null);
 	useEffect(() => {
 		const controller = new AbortController();
@@ -124,22 +99,18 @@ function ClaudeCodeUsagePanel({ plan, check }: { plan: string | null; check: num
 		})();
 		return () => controller.abort();
 	}, [check]);
-	if (!usage) return null;
+	if (!usage) return <p className="text-xs text-muted-foreground" data-testid="usage-unavailable">Usage shows here after your first Claude Code turn · <a href="https://claude.ai/settings/usage" target="_blank" rel="noreferrer" className="underline underline-offset-2 hover:text-foreground">View usage ↗</a></p>;
 	const now = Date.now();
-	const atLimit = usage.fiveHour !== null && !hasReset(usage.fiveHour, now) && usage.fiveHour.utilization !== null && usage.fiveHour.utilization >= 100;
-	const rows: Array<{ label: string; window: ClaudeCodeUsageWindow }> = [];
-	if (usage.fiveHour) rows.push({ label: "Current session", window: usage.fiveHour });
-	if (usage.sevenDay) rows.push({ label: "This week", window: usage.sevenDay });
-	for (const model of usage.models) rows.push({ label: model.name, window: model });
-	return <div className="space-y-3 pt-2" data-testid="claude-code-usage">
-		<div className="flex items-baseline gap-2">
-			<span className="text-sm font-medium text-foreground">Your usage</span>
-			{plan && <span className="text-xs text-muted-foreground">{plan}</span>}
-		</div>
-		{atLimit && <p className="border-b border-border pb-3 text-sm font-medium text-foreground">
+	const atLimit = usage.fiveHour !== null && !windowHasReset(usage.fiveHour, now) && usage.fiveHour.utilization !== null && usage.fiveHour.utilization >= 100;
+	const windows: Array<{ label: string; utilization: number | null; resetsAt: string | null }> = [];
+	if (usage.fiveHour) windows.push({ label: "Current session", ...usage.fiveHour });
+	if (usage.sevenDay) windows.push({ label: "This week", ...usage.sevenDay });
+	for (const model of usage.models) windows.push({ label: model.name, utilization: model.utilization, resetsAt: model.resetsAt });
+	return <div className="space-y-3" data-testid="claude-code-usage">
+		{atLimit && <p className="text-sm font-medium text-foreground">
 			You&apos;ve reached your 5-hour limit.{usage.fiveHour?.resetsAt ? ` It resets at ${resetTime(usage.fiveHour.resetsAt)}.` : ""}
 		</p>}
-		<div className="space-y-4">{rows.map((row) => <UsageRow key={row.label} label={row.label} window={row.window} now={now} />)}</div>
+		<UsageMeters windows={windows} />
 	</div>;
 }
 
@@ -229,7 +200,7 @@ function ClaudeCodeSignIn({ check }: { check: number }) {
 
 	return <div className="space-y-2" data-testid="claude-code-sign-in">
 		<div className="flex flex-wrap items-center gap-3">
-			<span role="status" className="text-xs text-muted-foreground">{label}</span>
+			<span role="status" className="text-[13px] text-foreground">{label}</span>
 			{auth?.controls && !confirmSignOut && <>
 				{pending && <Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => void control("cancel")} data-testid="claude-code-sign-in-cancel">Cancel</Button>}
 				{!pending && auth.state !== "unavailable" && !subscription && <Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy || reading} onClick={() => void control("login")} data-testid="claude-code-sign-in-start">{action === "login" ? "Opening browser…" : "Sign in with Claude"}</Button>}
@@ -248,8 +219,8 @@ function ClaudeCodeSignIn({ check }: { check: number }) {
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
 		{warning && <p role="alert" className="text-xs leading-relaxed text-warning">{warning}</p>}
 		{auth?.state === "unavailable" && <p className="text-xs leading-relaxed text-muted-foreground">Run <code>claude auth status</code> in a terminal to see how Claude Code is signed in.</p>}
-		{auth && !auth.controls && auth.state !== "unavailable" && <p className="text-xs leading-relaxed text-muted-foreground">To sign in or out, run <code>claude auth login</code> or <code>claude auth logout</code> in a terminal on the machine running LearnHarness.</p>}
-		{subscription && !pending && <ClaudeCodeUsagePanel plan={auth.plan} check={check} />}
+		{auth && !auth.controls && auth.state !== "unavailable" && <p className="text-xs leading-relaxed text-muted-foreground">To sign in or out, run <code>claude auth login</code> or <code>claude auth logout</code> in a terminal on the machine running Lumen Study.</p>}
+		{subscription && !pending && <ClaudeCodeUsagePanel check={check} />}
 	</div>;
 }
 
@@ -338,18 +309,14 @@ export function ClaudeCodeInstallationStatus() {
 		return () => request.current?.abort();
 	}, [enabled, refresh]);
 
-	return <div className="space-y-2" data-testid="claude-code-installation">
-		<div className="flex items-center gap-3">
-			<span className="font-prose text-(length:--lh-prose-size) text-foreground">Claude Code</span>
+	const version = busy ? "Checking Claude Code…" : `Claude Code · ${claudeCodeStatusLabel(status).replace(/^Version (?=\d)/, "")}`;
+	return <SubscriptionRow icon="claude" name="Claude" testid="claude-code-installation"
+		status={!enabled ? "Off" : version}
+		control={<>
+			{enabled && <Button type="button" size="xs" variant="ghost" className="cursor-pointer text-muted-foreground hover:text-foreground disabled:cursor-not-allowed" disabled={busy} onClick={() => { void refresh(); setChecks((count) => count + 1); }} data-testid="claude-code-check-again">Check again</Button>}
 			<Toggle label="Claude Code" checked={enabled} disabled={!loaded || saving} onChange={(next) => void save(next)} />
-		</div>
+		</>}>
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
-		{enabled && <>
-			<div className="flex flex-wrap items-center gap-3">
-				<span role="status" className="text-xs text-muted-foreground">{busy ? "Checking…" : claudeCodeStatusLabel(status)}</span>
-				<Button type="button" size="xs" variant="outline" className="cursor-pointer disabled:cursor-not-allowed" disabled={busy} onClick={() => { void refresh(); setChecks((count) => count + 1); }} data-testid="claude-code-check-again">Check again</Button>
-			</div>
-			{status?.state === "meets-minimum" && <ClaudeCodeSignIn check={checks} />}
-		</>}
-	</div>;
+		{enabled && status?.state === "meets-minimum" && <ClaudeCodeSignIn check={checks} />}
+	</SubscriptionRow>;
 }

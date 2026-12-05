@@ -11,7 +11,7 @@ import { chatGPTControl } from "../../electron/chatgpt-ipc.cjs";
 import { subscriptionControl } from "../../electron/subscription-ipc.cjs";
 import { emit } from "../core/events.ts";
 import type { ChatGPTStatus } from "../core/contracts/chatgpt.ts";
-import type { NativeSubscriptionSnapshot } from "../core/contracts/subscriptions.ts";
+import type { NativeSubscriptionProviderId, NativeSubscriptionSnapshot, SubscriptionUsageReading } from "../core/contracts/subscriptions.ts";
 import { configureWebSubscriptionRuntime, publishWebSubscriptionPacket, webSubscriptionsEnabled, type SubscriptionRuntimeChannel as Channel, type SubscriptionRuntimePacket as Packet } from "../agent/subscription-runtime.ts";
 export { webSubscriptionsEnabled } from "../agent/subscription-runtime.ts";
 interface BrowserAction { target: string; origin: string; scope: string; expires: number; current(): Promise<boolean> }
@@ -124,4 +124,8 @@ export async function webSubscriptionStatus(): Promise<{ chatgpt: ChatGPTStatus;
 	const owner = webSubscriptionOwner();
 	const [chatgpt, native] = await Promise.all([owner.chatgpt.status(), owner.native.status()]);
 	return { chatgpt, native };
+}
+
+export async function webSubscriptionUsage(providerId: NativeSubscriptionProviderId): Promise<SubscriptionUsageReading | null> {
+	return webSubscriptionOwner().native.usage(providerId);
 }

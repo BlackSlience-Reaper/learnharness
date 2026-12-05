@@ -461,7 +461,7 @@ export function RenameRow({ chat, onCommit, onCancel, depth = 0, compact = false
 					}}
 					aria-label="Rename session"
 					data-testid="session-rename-input"
-					className={cn("w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none", compact ? sidebarNameFont(true) : "lh-input")}
+					className={cn("w-full min-w-0 truncate border-0 border-b border-border bg-transparent px-0 text-foreground outline-none", sidebarNameFont(compact))}
 				/>
 				{!compact && <span className="block truncate text-xs text-muted-foreground">{sessionMeta(chat)}</span>}
 			</span>
@@ -1087,7 +1087,7 @@ function SessionsSidebar() {
 			className={cn("sidebar-motion shrink-0 select-none overflow-hidden duration-200", open ? "w-72" : "w-0")}
 			aria-hidden={!open}
 		>
-			<div className="flex h-full w-72 flex-col border-r bg-background">
+			<div className="flex h-full w-72 flex-col bg-(--lh-sidebar)">
 				{/* LH wordmark — the owner's header; close toggle sits at the edge.
 				    Merged chrome (2026-09-17): in Electron this band is the
 				    window's drag surface and starts after the traffic lights
@@ -1140,10 +1140,10 @@ function SessionsSidebar() {
 						data-testid="new-session"
 						title="Teaching"
 						onClick={() => void newSession()}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex h-8 min-w-0 w-full items-center gap-2.5 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 					>
-						<PlusIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">Teaching</span>
+						<PlusIcon className="size-4 shrink-0" />
+						<span className="min-w-0 truncate">New teaching</span>
 						<span className="sr-only">create a new teaching session</span>
 					</button>
 					<button
@@ -1151,16 +1151,15 @@ function SessionsSidebar() {
 						data-testid="new-session-practice"
 						title="Practice"
 						onClick={() => router.push("/chat/new?mode=practice")}
-						className="flex min-w-0 w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+						className="flex h-8 min-w-0 w-full items-center gap-2.5 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 					>
-						<DumbbellIcon className="size-3 shrink-0" />
-						<span className="min-w-0 truncate">Practice</span>
+						<DumbbellIcon className="size-4 shrink-0" />
+						<span className="min-w-0 truncate">New practice</span>
 						<span className="sr-only">create a new practice session</span>
 					</button>
 				</PluginSidebarActions>
 
-				<div className="mx-3 mb-2 flex items-center gap-2">
-					<span className="text-xs uppercase tracking-widest text-muted-foreground/70">Sessions</span>
+				<div className="mx-2 mt-1 mb-3 flex items-center gap-1">
 					<Hint label="Search sessions" action="sessions-search" side="bottom">
 					<span className="relative flex-1">
 						<Input
@@ -1215,9 +1214,9 @@ function SessionsSidebar() {
 							}}
 							placeholder="Search…"
 							aria-label="Search sessions"
-							className="h-6 rounded-sm border-border bg-background pl-6 text-xs placeholder:text-muted-foreground/60"
+							className="h-8 rounded-lg border-transparent bg-accent/60 pl-9 text-sm shadow-none placeholder:text-muted-foreground focus-visible:border-transparent focus-visible:bg-accent focus-visible:ring-0"
 						/>
-						<SearchIcon className="pointer-events-none absolute left-1.5 top-1/2 size-3 -translate-y-1/2 text-muted-foreground/70" />
+						<SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
 					</span>
 					</Hint>
 					{organization && (
@@ -1227,9 +1226,9 @@ function SessionsSidebar() {
 								aria-label="Add folder"
 								data-testid="sidebar-add-folder"
 								onClick={() => setCreatingFolder({ parentId: null })}
-								className="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
 							>
-								<FolderPlusIcon className="size-3.5" />
+								<FolderPlusIcon className="size-4" />
 							</button>
 						</Hint>
 					)}
@@ -1242,8 +1241,9 @@ function SessionsSidebar() {
 				    Practice / All — the real modes first, "All" as the escape
 				    hatch on the right, mirroring the create-buttons above.
 				    Persisted client-side. */}
-				<div data-testid="session-kind-filter-band" className="pb-2">
-				<div className="mx-3 flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="session-kind-filter">
+				<div data-testid="session-kind-filter-band" className="mx-2 flex items-center justify-between gap-2 pb-1 pl-3">
+				<span className="text-xs font-medium text-muted-foreground">Sessions</span>
+				<div className="flex items-center gap-0.5" data-testid="session-kind-filter">
 					{(["teach", "practice", "all"] as const).map((f) => (
 						<button
 							key={f}
@@ -1251,9 +1251,9 @@ function SessionsSidebar() {
 							data-testid={`kind-filter-${f}`}
 							onClick={() => setFilter(f)}
 							className={cn(
-								"flex-1 rounded-sm px-2 py-1 text-[11px] uppercase tracking-wider transition-colors",
+								"rounded-md px-1.5 py-0.5 text-xs transition-colors",
 								kindFilter === f
-									? "bg-accent text-foreground"
+									? "font-medium text-foreground"
 									: "text-muted-foreground hover:text-foreground",
 							)}
 						>
@@ -1328,15 +1328,15 @@ function SessionsSidebar() {
 					{/* Settings entry (settings-app wave): same row language as
 					    New session — quiet, bottom-pinned, opens the centered
 					    dialog (also mod+, in the keyboard registry). */}
-					<div className="px-3 pb-3 pt-1">
+					<div className="px-2 pb-3">
 						<Hint label="Settings" action="open-settings" side="right">
 							<button
 								type="button"
 								onClick={() => openSettings()}
 								data-testid="settings-entry"
-								className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+								className="flex h-8 w-full items-center gap-2.5 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent"
 							>
-								<SettingsIcon className="size-3" />
+								<SettingsIcon className="size-4 text-muted-foreground" />
 								Settings
 							</button>
 						</Hint>

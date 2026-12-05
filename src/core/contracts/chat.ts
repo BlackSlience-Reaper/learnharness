@@ -326,6 +326,12 @@ export interface CallUsage {
 	fallbackDeclined?: true;
 }
 
+/** How urgent a finding is. `error`: fixed at once, automatically.
+ * `warning`: the learner may have it redone now or dismiss it. `tip`: the
+ * learner may also have it ride the teacher's next turn. */
+export type AssistantSeverity = "error" | "warning" | "tip";
+export const ASSISTANT_SEVERITIES = ["error", "warning", "tip"] as const satisfies readonly AssistantSeverity[];
+
 /** One problem the teaching assistant found in a teacher turn. */
 export interface AssistantFinding {
 	/** `render`: a block (diagram, formula, code block) the app failed to
@@ -333,17 +339,67 @@ export interface AssistantFinding {
 	 * `presentation`: something shows broken although nothing reported an error.
 	 * `content`: the teaching itself is wrong. */
 	category: "render" | "presentation" | "content";
+	/** Picked by the assistant; a recorded render failure it gave no
+	 * diagnosis for is an `error`. Absent on checks saved before severities. */
+	severity?: AssistantSeverity;
 	/** One sentence. Written by the assistant in the learner's language; a
 	 * render failure the assistant gave no diagnosis for carries the app's own wording. */
 	summary: string;
 	/** What is wrong, the text it is in, and how to fix it. */
 	detail: string;
+	/** The recorded render failure a `render` finding is about: its note to
+	 * the teacher quotes the error and the source. */
+	failure?: { kind: "code-block" | "mermaid" | "math"; language?: string; source: string; error: string };
+	/** When the learner dismissed this finding (ISO). */
+	dismissedAt?: string;
+}
+
+/** One exact replacement a side correction made in the record. */
+export interface AssistantCorrectionEdit {
+	/** The assistant message the text is in. */
+	messageId: string;
+	/** Set when the text is inside a tool call's arguments (a question). */
+	toolCallId?: string;
+	original: string;
+	replacement: string;
+}
+
+/** One redo of some of a check's findings.
+ * - `now`: a note to the teacher that wakes it at once (or rides the run
+ *   already going).
+ * - `next-turn`: a note that rides the teacher's next learner-started turn.
+ * - `correction`: a question was open, so a side call rewrote the broken
+ *   parts in place; once done, its note (what changed) rides the next
+ *   learner-started turn. */
+export interface AssistantRedo {
+	/** `r_<n>`, unique within the check. */
+	id: string;
+	/** Indexes into the check's `findings`. */
+	findings: number[];
+	/** ISO time. */
+	at: string;
+	via: "now" | "next-turn" | "correction";
+	/** The note's `assistant-check` marker id (in `messages` once delivered)
+	 * and its model-facing text, kept so a restart can queue it again. A
+	 * correction has them once it is done. */
+	steerId?: string;
+	content?: string;
+	correction?: {
+		/** `unchanged`: the teacher checked and found nothing to change. */
+		state: "running" | "done" | "unchanged" | "failed";
+		edits?: AssistantCorrectionEdit[];
+		/** A question's options changed: the learner's choice is cleared. */
+		optionsChanged?: { toolCallId: string };
+		/** The teacher's words on why a problem got no edit. */
+		reason?: string;
+		error?: string;
+	};
 }
 
 /** One saved check by the teaching assistant: a model that reads each
  * teacher turn after it settles, with the render failures the app recorded
- * for it. Render and presentation findings go to the teacher automatically
- * (`repair`); content findings wait on the card for the learner to send. */
+ * for it. Each finding carries a severity: errors are redone at once, the
+ * rest wait on the card for the learner (`redos`). */
 export interface AssistantCheck {
 	/** `ac_<base36 time>_<8 hex>`. */
 	id: string;
@@ -357,18 +413,19 @@ export interface AssistantCheck {
 	 * block reported again (a reload renders it again) is not handled twice,
 	 * while the same source written again in a later message is. */
 	failureKeys?: string[];
-	/** The note to the teacher carrying the render and presentation findings.
-	 * `steerId` is the id of the `assistant-check` marker it becomes in
-	 * `messages` once delivered; until then `content` is kept so a restart
-	 * can queue it again. */
+	/** Redos of the findings, oldest first. */
+	redos?: AssistantRedo[];
+	/** Before severities: the one note carrying the render and presentation
+	 * findings. Read for old checks only. */
 	repair?: { steerId: string; content: string };
-	/** Set when render or presentation findings were not sent automatically:
-	 * `limit` after two automatic repairs in a row, `background-off` when the
-	 * conversation's connection does not allow automatic turns. */
+	/** Set when errors were not redone automatically: `background-off` when
+	 * the conversation's connection does not allow automatic turns. `limit`
+	 * (two automatic repairs in a row) is only found on old checks. */
 	manual?: "limit" | "background-off";
-	/** When the learner sent the card's findings to the teacher (ISO). */
+	/** Before severities: when the learner sent the card's findings. Old checks only. */
 	sentAt?: string;
-	/** When the learner dismissed the card (ISO). The entry stays for `failureKeys`. */
+	/** Before severities: when the learner dismissed the whole card. The
+	 * entry stays for `failureKeys`. */
 	dismissedAt?: string;
 }
 

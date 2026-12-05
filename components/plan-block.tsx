@@ -241,7 +241,6 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 	const [nodes, edges] = useMemo((): readonly [readonly LayoutNode[], ReadonlyArray<{ from: string; to: string }>] => (
 		geometryKey ? JSON.parse(geometryKey) : [NO_NODES, NO_EDGES]
 	), [geometryKey]);
-	const { appearance: { fontFamily } } = useAppearance();
 	const sentinel = useRef<SVGTextElement>(null);
 	const measurer = useRef<SVGTextElement>(null);
 	const breaker = useRef<HTMLDivElement>(null);
@@ -293,7 +292,7 @@ export function usePlanLayout(plan: { nodes: readonly LayoutNode[]; edges: Reado
 			fonts?.removeEventListener("loadingdone", remeasure);
 			observer?.disconnect();
 		};
-	}, [geometryKey, nodes, edges, fontFamily]);
+	}, [geometryKey, nodes, edges]);
 	const layout = measured && measured.nodes === nodes && measured.edges === edges ? measured.layout : chart;
 	const probe: PlanProbe = { sentinel, measurer, breaker };
 	return { layout, probe };

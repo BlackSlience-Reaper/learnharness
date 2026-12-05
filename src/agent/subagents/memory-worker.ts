@@ -83,10 +83,11 @@ export interface MemoryWorkerOutcome {
 
 export interface MemoryWorker {
 	/** Process the session's unprocessed stretch if it has reached the chunk
-	 *  budget. Single-flight per session: a second call while one runs
+	 *  budget (or whenever anything is pending, with force — the idle tidy's
+	 *  flush). Single-flight per session: a second call while one runs
 	 *  returns the zero outcome. Throws ModelsNotConfiguredError /
 	 *  ProviderKeyMissingError when the worker's model is not ready. */
-	run(chatId: string): Promise<MemoryWorkerOutcome>;
+	run(chatId: string, options?: { force?: boolean }): Promise<MemoryWorkerOutcome>;
 	/** Cancel the session's run, if any. */
 	abort(chatId: string): boolean;
 	/** Resolves when the session's run, if any, has wound down. */
@@ -236,7 +237,7 @@ export function createMemoryWorker(deps: MemoryWorkerDeps): MemoryWorker {
 		return applied;
 	}
 
-	async function process(chatId: string, signal: AbortSignal): Promise<MemoryWorkerOutcome> {
+	async function process(chatId: string, signal: AbortSignal, force: boolean): Promise<MemoryWorkerOutcome> {
 		const outcome: MemoryWorkerOutcome = { batches: 0, applied: 0 };
 		const record = deps.chatStore.getChat(chatId);
 		if (!record || record.kind === "intake") return outcome;
@@ -252,7 +253,8 @@ export function createMemoryWorker(deps: MemoryWorkerDeps): MemoryWorker {
 		}
 		const pending = record.messages.slice(start);
 		const budget = deps.getChunkTokens();
-		if (pending.reduce((sum, message) => sum + messageTokens(message), 0) < budget) return outcome;
+		if (pending.length === 0) return outcome;
+		if (!force && pending.reduce((sum, message) => sum + messageTokens(message), 0) < budget) return outcome;
 		const engine = readyEngine();
 		for (const batch of memoryBatches(pending, budget)) {
 			signal.throwIfAborted();
@@ -268,11 +270,11 @@ export function createMemoryWorker(deps: MemoryWorkerDeps): MemoryWorker {
 	}
 
 	return {
-		run(chatId) {
+		run(chatId, options) {
 			const registry = runs();
 			if (registry.has(chatId)) return Promise.resolve({ batches: 0, applied: 0 });
 			const controller = new AbortController();
-			const done = process(chatId, controller.signal).finally(() => {
+			const done = process(chatId, controller.signal, options?.force === true).finally(() => {
 				if (registry.get(chatId)?.controller === controller) registry.delete(chatId);
 			});
 			registry.set(chatId, { controller, done });

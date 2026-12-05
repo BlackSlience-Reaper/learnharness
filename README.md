@@ -1,3 +1,7 @@
+> **Lumen Study** is a modified version of [LearnHarness](https://github.com/amosblomqvist/learnharness) by Amos Blomqvist, released under the same license (GNU AGPL-3.0, see [LICENSE](LICENSE)).
+> Changes made in this fork since December 2026 are recorded in its git history. The complete source of every Lumen Study release is this repository, at the release's tag.
+> Lumen Study releases (Windows): <https://github.com/BlackSlience-Reaper/learnharness/releases>. The rest of this README describes upstream LearnHarness.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/lh_banner_dark.png">
@@ -73,7 +77,7 @@ npm run dev        # http://localhost:3000
 npm test           # fixtures and fake providers
 ```
 
-See the [documentation index](docs/README.md) for all guides, [development](docs/development.md) for setup and checks, [architecture](docs/architecture.md) for the runtime, [keyboard shortcuts](docs/keyboard.md), [themes](docs/themes.md) for the theme file format, and [desktop builds and releases](docs/desktop-release.md).
+See the [documentation index](docs/README.md) for all guides, [development](docs/development.md) for setup and checks, [architecture](docs/architecture.md) for the runtime, [keyboard shortcuts](docs/keyboard.md), [themes](docs/themes.md) for the themes and interface style, and [desktop builds and releases](docs/desktop-release.md).
 
 For trusted local plugins, start with the [authoring guide and capability map](docs/plugin-authoring.md). It links the question, practice-problem, submission, view-context and UI contracts. Use [`examples/plugins/`](examples/plugins/) for small runnable templates, [`plugins/`](plugins/) for feature source projects, and the [host architecture](docs/plugin-architecture.md) for internals.
 

@@ -25,3 +25,17 @@ export function measuredContextTokens(
 	}
 	return null;
 }
+
+/** The newest compaction marker's own estimate of the context it leaves
+ * (details.tokensAfter). Callers use it only while measuredContextTokens is
+ * null, so it never stands in for a real reading. null when there is no
+ * marker or the marker predates the estimate. */
+export function compactionContextEstimate(messages: readonly LhMessage[]): number | null {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i]!;
+		if (message.role !== "custom" || message.customType !== "compaction") continue;
+		const tokens = (message.details as { tokensAfter?: unknown } | null)?.tokensAfter;
+		return typeof tokens === "number" && Number.isFinite(tokens) && tokens > 0 ? tokens : null;
+	}
+	return null;
+}

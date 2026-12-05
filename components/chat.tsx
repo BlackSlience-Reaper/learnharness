@@ -32,12 +32,13 @@ import { BrailleSpinner } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
+import { markAnswerFresh } from "@/components/fresh-answers";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
-import { AssistantCheckCard, sendableFindings } from "@/components/artifacts/assistant-check-card";
+import { AssistantCheckCard } from "@/components/artifacts/assistant-check-card";
 import { useAssistantChecks } from "@/components/use-assistant-checks";
 import { RenderFailureContext, createRenderFailureReporter } from "@/components/render-failure-report";
-import { ASSISTANT_REDO_NOW_TEXT, assistantCheckAnchors, assistantSendText, type AssistantCheckView } from "@/src/core";
+import { assistantCheckAnchors, assistantSendText, emptyDockSelection, type AssistantCheckView } from "@/src/core";
 import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
@@ -65,6 +66,7 @@ import {
 	isProviderKeyRefusal,
 	firstSourceTextParts,
 	cliContextWindowOf,
+	compactionContextEstimate,
 	expiredCacheRewrites,
 	messageAnchorId,
 	sideEntryPoints,
@@ -190,10 +192,9 @@ const MARGIN_MIN_W = 220;
 const FLANK_BOTTOM = 20;
 /** The most of the window's height the band may take to show a flank figure whole. */
 const FIGURE_BAND_MAX_VH = 60;
-// The dock overlay's gradient band (h-24) — part of the reserved tail.
-const GRADIENT_H = 96;
-// Claude interface style: a shorter fade, so less space sits above the dock.
-const GRADIENT_H_CLAUDE = 48;
+// The dock overlay's fade band — part of the reserved tail. Short, so
+// little space sits above the dock.
+const GRADIENT_H = 48;
 // Fold thresholds (owner, scroll round 1, tuned round 3): pixel distance
 // from the bottom — position, not velocity. Leave the bottom → the box
 // folds (visual only); reach it again → it re-opens. 96 (was 64, owner
@@ -417,7 +418,7 @@ export function Chat({
 	// The teaching assistant: its cards sit under the turn each one checked,
 	// and blocks that fail to render here are reported for its next check.
 	const assistantChecks = useAssistantChecks(chatId);
-	const checkPlaces = useMemo(() => assistantCheckAnchors(messages, assistantChecks.checks), [messages, assistantChecks.checks]);
+	const checkPlaces = useMemo(() => assistantCheckAnchors(messages, assistantChecks.checks, nativeMessages), [messages, assistantChecks.checks, nativeMessages]);
 	const reportRenderFailure = useMemo(() => createRenderFailureReporter(chatId), [chatId]);
 
 	// The reattach settled terminal → the sync-and-continue seam (below).
@@ -800,6 +801,8 @@ export function Chat({
 			// Save newer native edits without changing the prepared payload.
 			capture();
 			attempt.deliver();
+			// The card that replaces the question plays its grading once.
+			markAnswerFresh(original.toolCallId);
 			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
 		});
 	};
@@ -1114,8 +1117,6 @@ export function Chat({
 		}
 		return sideThread.open(args);
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
-	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
-		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
 	const sideDictationFor = (id: string) => {
 		const destinationId = `side:${id}`;
 		const owns = recording.destinationId === destinationId;
@@ -1397,12 +1398,42 @@ export function Chat({
 	const sendFromCheck = (text: string, onAccepted?: () => void) => {
 		void (pendingRef.current ? askTeacher(text, onAccepted) : prepareText(text, onAccepted));
 	};
+	// Redo now / Redo next turn go to the server as hidden notes (or, with a
+	// question open, an in-place correction). Only when the connection
+	// allows no automatic turn does Redo now fall back to the learner's own
+	// message.
 	const renderChecks = (checks?: readonly AssistantCheckView[]) => checks?.map((check) => (
-		<AssistantCheckCard key={check.id} check={check} questionOpen={!!pending} blocked={checkSendBlocked}
-			onRedoNow={() => sendFromCheck(ASSISTANT_REDO_NOW_TEXT)}
-			onSend={() => sendFromCheck(assistantSendText(sendableFindings(check)), () => { void assistantChecks.markSent(check.id); })}
-			onDismiss={() => { void assistantChecks.dismiss(check.id); }} />
+		<AssistantCheckCard key={check.id} check={check}
+			onRedo={async (finding, when) => {
+				const outcome = await assistantChecks.redo(check.id, finding.index, when);
+				if (outcome === "send" && checkSendBlocked === null) sendFromCheck(assistantSendText([finding]));
+			}}
+			onDismiss={async (finding) => { await assistantChecks.dismiss(check.id, finding.index); }} />
 	)) ?? null;
+	// A side correction changed the open question's options: the learner's
+	// choice no longer points where it did, so it is cleared once (the mark
+	// survives a reload) and the dock starts over from the rest of the draft.
+	const [questionReset, setQuestionReset] = useState<{ toolCallId: string; token: number } | null>(null);
+	const pendingToolCallId = pending?.toolCallId;
+	const pendingKey = pending?.key;
+	useEffect(() => {
+		if (!pendingToolCallId || !pendingKey) return;
+		for (const check of assistantChecks.checks) {
+			for (const finding of check.findings) {
+				const changed = finding.optionsChanged;
+				if (!changed || changed.toolCallId !== pendingToolCallId) continue;
+				const mark = `lh-options-cleared:${chatId}:${changed.redoId}`;
+				try {
+					if (window.localStorage.getItem(mark)) continue;
+					window.localStorage.setItem(mark, "1");
+				} catch { continue; }
+				const form = questionDraft(pendingKey)?.form;
+				if (form) saveQuestionDraft(pendingKey, { form: { ...form, selection: emptyDockSelection(), other: "" } });
+				setQuestionReset((previous) => ({ toolCallId: pendingToolCallId, token: (previous?.token ?? 0) + 1 }));
+			}
+		}
+	}, [assistantChecks.checks, pendingToolCallId, pendingKey, chatId, questionDraft, saveQuestionDraft]);
+	const questionResetToken = questionReset && questionReset.toolCallId === pendingToolCallId ? questionReset.token : 0;
 	const sendNext = useCallback(() => {
 		if (!nextReady || submissionRunner.occupied) return;
 		if (pendingTextInput) { void prepareText(); return; }
@@ -2079,7 +2110,7 @@ ${draft}` : item.text);
 								data-plugin-chrome-title
 								aria-label="Session title"
 								title="Rename this session"
-								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent font-title text-3xl tracking-tight caret-current outline-none [field-sizing:content]"
+								className="lh-no-drag min-w-[8ch] max-w-[70%] shrink-0 bg-transparent font-ui text-sm font-medium caret-current outline-none [field-sizing:content]"
 							/>
 							{/* flex-1 spacer during rename too, so the chips stay at
 							    the right edge; clicks here commit via the header
@@ -2102,7 +2133,7 @@ ${draft}` : item.text);
 								setRenaming(true);
 							}}
 							data-plugin-chrome-title
-							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-title text-3xl tracking-tight transition-colors hover:bg-accent"
+							className="lh-no-drag -mx-1.5 min-w-4 shrink cursor-text truncate rounded-md px-1.5 text-left font-ui text-sm font-medium transition-colors hover:bg-accent"
 						>
 							{titleText}
 							</button>
@@ -2500,6 +2531,7 @@ ${draft}` : item.text);
 					reconciliation={reconciliation}
 					onRetrySync={() => { void reconcile(); }}
 					initialQuestionDraft={pending ? questionDraft(pending.key)?.form : undefined}
+					questionResetToken={questionResetToken}
 					onSaveQuestionDraft={(form) => { if (pending) saveQuestionDraft(pending.key, { form }); }}
 					workingRef={workingRef}
 					ask={asksHere && pending ? {
@@ -2525,6 +2557,7 @@ ${draft}` : item.text);
 					phase={phases.at(-1) ?? "probe"}
 					turns={turns}
 					contextTokens={contextTokens}
+					contextEstimate={contextTokens === null ? compactionContextEstimate(nativeMessages) : null}
 					cliContextWindow={cliContextWindowOf(nativeMessages)}
 					pricing={pricing}
 					cacheExpiry={cacheExpiry}
@@ -2611,6 +2644,8 @@ ${draft}` : item.text);
 						// ride the same callback (QuestionAnswerData.dismissed).
 						// The pending-id effect clears this only when the question
 						// actually leaves. An offline preflight keeps the draft visible.
+						// The card that replaces the question plays its grading once.
+						markAnswerFresh(pending.toolCallId);
 						const send = () => submitAnswer(pending.tool, pending.toolCallId, output, pending.key);
 						// Never wait for the helper. The server atomically appends new
 						// raw side updates with this main answer.
@@ -2633,7 +2668,6 @@ ${draft}` : item.text);
 							onExpand={sideThread.expand}
 							onFloat={sideThread.float}
 							onClose={closeSideThread}
-							onCurrentStep={goToCurrentSideStep}
 						/>
 					</SideThreadPanel>
 				)}
@@ -2652,7 +2686,6 @@ ${draft}` : item.text);
 						onExpand={sideThread.expand}
 						onFloat={sideThread.float}
 						onClose={closeSideThread}
-						onCurrentStep={goToCurrentSideStep}
 					/>
 				)}
 
@@ -2902,6 +2935,7 @@ export function DockOverlay({
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	initialQuestionDraft,
+	questionResetToken,
 	onSaveQuestionDraft,
 	workingRef,
 	ask, restoredOpened,
@@ -2912,6 +2946,7 @@ export function DockOverlay({
 	phase,
 	turns,
 	contextTokens,
+	contextEstimate,
 	cliContextWindow,
 	pricing,
 	cacheExpiry,
@@ -2952,6 +2987,9 @@ export function DockOverlay({
 	reconciliation: "ready" | "syncing" | "failed";
 	onRetrySync(): void;
 	initialQuestionDraft?: QuestionFormDraft;
+	/** Bumped when a side correction changed the open question's options:
+	 *  the dock remounts with the choice cleared and says so. */
+	questionResetToken?: number;
 	onSaveQuestionDraft: (draft: QuestionFormDraft) => void;
 	/** The dock's current unsubmitted working, for the side thread. */
 	workingRef?: { current: string };
@@ -2979,6 +3017,7 @@ export function DockOverlay({
 	/** The session's usage log — the stats bar beneath the composer folds it. */
 	turns: TurnUsage[];
 	contextTokens: number | null;
+	contextEstimate: number | null;
 	cliContextWindow: ReturnType<typeof cliContextWindowOf>;
 	pricing?: SessionPricing;
 	/** Expired-cache rewrites for the stats popover (core/cache-expiry). */
@@ -3216,7 +3255,6 @@ export function DockOverlay({
 	// practice and the composer keep the default 46rem. The request carries
 	// only geometry/font inputs — never typing state (#674).
 	const { appearance } = useAppearance();
-	const gradientH = appearance.uiStyle === "claude" ? GRADIENT_H_CLAUDE : GRADIENT_H;
 	const adaptive = appearance.adaptiveQuestions && !!pending && !pluginQuestion && !unreadablePlugin;
 	// Full: the card's shell may line up with the transcript's text column
 	// (dockContainerMax: block - 1rem); a set width caps it there.
@@ -3297,14 +3335,14 @@ export function DockOverlay({
 		// The figure band is flow space too: the transcript clears whichever
 		// is taller, the block or the band (its CSS min-height, in px).
 		const band = figureBandRef.current > 0 ? Math.min(figureBandRef.current, window.innerHeight * FIGURE_BAND_MAX_VH / 100) : 0;
-		const next = Math.max(blockH, band) + gradientH;
+		const next = Math.max(blockH, band) + GRADIENT_H;
 		if (next <= reserveRef.current + 0.5 && pendingRef.current) return;
 		// Stamp growth at the source, including child-only field resizes, so
 		// stick-to-bottom's catch-up is not mistaken for the learner leaving.
 		if (shouldStampGeometryMute(next, reserveRef.current, pendingRef.current)) geometryAtRef.current = Date.now();
 		reserveRef.current = next;
 		onReserve(next);
-	}, [onReserve, gradientH]);
+	}, [onReserve]);
 
 	// The overlay must not paint over the scroller's scrollbar (owner, scroll
 	// round 2): the scroller reserves symmetric gutters (scrollbar-gutter:
@@ -3524,7 +3562,7 @@ export function DockOverlay({
 
 	return (
 		<div className="pointer-events-none absolute inset-x-0 bottom-0" style={{ right: sbInset }}>
-			<div style={{ height: gradientH }} className="bg-gradient-to-t from-background via-background/85 to-transparent" />
+			<div style={{ height: GRADIENT_H }} className="bg-gradient-to-t from-background via-background/85 to-transparent" />
 			{/* The figure band: as tall as the block, or taller to show a flank
 			    figure whole (figureBandH). The block stays at its bottom. */}
 			<div
@@ -3558,7 +3596,7 @@ export function DockOverlay({
 							<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="inline" />
 						</div>
 					)}
-					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
+					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer)">
 						{preparationStatus}
 						{/* Include descendant margins (notably practice thinking's
 						    bottom margin) in the natural content measurement. */}
@@ -3576,7 +3614,13 @@ export function DockOverlay({
 								</div>
 							) : pending ? (
 								<>
+								{!!questionResetToken && (
+									<p role="status" data-testid="question-options-corrected" className="px-4 pt-2 font-ui text-xs" style={{ color: "var(--lh-info)" }}>
+										The options were corrected — choose again.
+									</p>
+								)}
 								<QuestionDock
+									key={`${pending.toolCallId}:${questionResetToken ?? 0}`}
 									viewReader={nativeViewReader}
 									toolName={pending.tool as "quiz" | "probe" | "ask_user_question" | "explain" | "recall"}
 									toolCallId={pending.toolCallId}
@@ -3654,6 +3698,7 @@ export function DockOverlay({
 					<StatsBar
 						turns={turns}
 						contextTokens={contextTokens}
+						contextEstimate={contextEstimate}
 						cliContextWindow={cliContextWindow}
 						pricing={pricing}
 						cacheExpiry={cacheExpiry}

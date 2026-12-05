@@ -69,7 +69,9 @@ function runtime(): Runtime {
 	const learning = createServerLearningData();
 	const installationErrors: Record<string, string> = Object.create(null);
 	const host = createPluginHost({
-		directory: pluginDirectory, core, appVersion: packageJson.version, installationErrors,
+		// Plugins name the LearnHarness release they need: check against the
+		// upstream version this build is based on, not Lumen Study's own.
+		directory: pluginDirectory, core, appVersion: packageJson.lhUpstreamVersion ?? packageJson.version, installationErrors,
 		// The process-global runtime owns one admission slot across all plugins
 		// and every separately compiled Next route module.
 		convertDocument: createPluginDocumentConverter().convert,

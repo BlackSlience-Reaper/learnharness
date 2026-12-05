@@ -275,7 +275,7 @@ export function Home({
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
 					<form
 						data-attachment-composer=""
-						className="rounded-2xl border bg-card p-1.5 shadow-lg"
+						className="rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer) p-1.5"
 					onSubmit={(e) => {
 						e.preventDefault();
 						void start();
@@ -319,6 +319,7 @@ export function Home({
 					<button
 						type="submit"
 						aria-label="Start session"
+						data-lh-primary=""
 						disabled={(!topic.trim() && !dictation.active && topicImages.images.length === 0) || busy}
 						className="flex size-10 shrink-0 items-center justify-center rounded-[10px] bg-primary text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-40"
 					>
@@ -334,7 +335,7 @@ export function Home({
 						dictationSlot={<DictationBar dictation={dictation} />}
 						turns={[] as TurnUsage[]}
 						leadingSlot={
-							<div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-background p-0.5" data-testid="home-mode-switch">
+							<div className="flex items-center gap-0.5" data-testid="home-mode-switch">
 								{SESSION_MODES.map((m) => (
 									<button
 										key={m}
@@ -342,10 +343,10 @@ export function Home({
 										data-testid={`home-mode-${m}`}
 										onClick={() => setMode(m)}
 										className={
-											"flex items-center gap-1 rounded-sm px-2 py-0.5 text-[11px] uppercase tracking-wider transition-colors " +
+											"flex items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors " +
 											(mode === m
-												? "bg-accent text-foreground"
-												: "text-muted-foreground hover:text-foreground")
+												? "bg-accent font-medium text-foreground"
+												: "text-muted-foreground hover:bg-accent/60 hover:text-foreground")
 										}
 									>
 										{m === "practice" ? <DumbbellIcon aria-hidden="true" className="size-3" /> : null}

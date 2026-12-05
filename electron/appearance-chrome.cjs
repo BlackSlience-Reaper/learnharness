@@ -6,20 +6,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PRESET_APPEARANCE = {
-	default: { mode: "dark", background: "#141414" },
-	"catppuccin-latte": { mode: "light", background: "#eff1f5" },
-	"catppuccin-frappe": { mode: "dark", background: "#303446" },
-	"catppuccin-macchiato": { mode: "dark", background: "#24273a" },
-	"catppuccin-mocha": { mode: "dark", background: "#1e1e2e" },
-	"rose-pine": { mode: "dark", background: "#191724" },
-	"rose-pine-dawn": { mode: "light", background: "#faf4ed" },
-	"gruvbox-dark": { mode: "dark", background: "#282828" },
-	ivory: { mode: "light", background: "#faf9f5" },
-	pastel: { mode: "light", background: "#f2f0e8" },
-	"nvchad-onedark": { mode: "dark", background: "#1e222a" },
+	"claude-dark": { mode: "dark", background: "#262624" },
+	"claude-light": { mode: "light", background: "#faf9f5" },
 };
+/** Light presets of earlier versions render Claude Light (core/themes.ts
+ * RETIRED_LIGHT_IDS); every other id renders Claude Dark. */
+const RETIRED_LIGHT_IDS = new Set(["catppuccin-latte", "rose-pine-dawn", "ivory", "pastel"]);
 const HEX = /^#[0-9a-f]{3}([0-9a-f]{3})?$/i;
-const COLOR_KEYS = ["background", "surface", "border", "text", "textMuted", "accent", "bold", "italic", "code", "error", "success", "warning"];
 
 function normalizeAppearance(a) {
 	return {
@@ -46,19 +39,9 @@ function readAppearance(dataDir) {
 	try { a = JSON.parse(fs.readFileSync(path.join(dataDir, "settings.json"), "utf8"))?.appearance; }
 	catch { /* absent/corrupt record = factory */ }
 	const id = typeof a?.theme === "string" ? a.theme : undefined;
-	let theme = Object.hasOwn(PRESET_APPEARANCE, id) ? PRESET_APPEARANCE[id] : PRESET_APPEARANCE.default;
-	if (typeof id === "string" && id.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) && !Object.hasOwn(PRESET_APPEARANCE, id)) {
-		try {
-			const custom = JSON.parse(fs.readFileSync(path.join(dataDir, "themes", `${id}.json`), "utf8"));
-			// Match the data-only core parser: malformed files render Default,
-			// including files with a valid background but an invalid other ink.
-			if (typeof custom?.name === "string" && custom.name.trim() && /[a-z0-9]/i.test(custom.name.normalize("NFD")) &&
-				(custom.mode === "dark" || custom.mode === "light") && custom.colors && !Array.isArray(custom.colors) &&
-				COLOR_KEYS.every(key => typeof custom.colors[key] === "string" && HEX.test(custom.colors[key]))) {
-				theme = { mode: custom.mode, background: custom.colors.background };
-			}
-		} catch { /* missing/invalid selected file = Default */ }
-	}
+	const theme = Object.hasOwn(PRESET_APPEARANCE, id)
+		? PRESET_APPEARANCE[id]
+		: PRESET_APPEARANCE[RETIRED_LIGHT_IDS.has(id) ? "claude-light" : "claude-dark"];
 	return { mode: theme.mode, background: normalizeAppearance(a).background ?? theme.background };
 }
 
@@ -73,10 +56,10 @@ function luminance(hex) {
 /** Title-bar glyph contrast follows the actual final background, including
  * overrides that do not match the selected theme's dark/light label. */
 function chromeColors(appearance) {
-	const color = appearance.background ?? (appearance.mode === "light" ? "#f5f5f3" : "#141414");
+	const color = appearance.background ?? (appearance.mode === "light" ? "#faf9f5" : "#262624");
 	const bg = luminance(color);
 	const contrast = ink => (Math.max(bg, luminance(ink)) + 0.05) / (Math.min(bg, luminance(ink)) + 0.05);
 	return { color, symbolColor: contrast("#e5e5e5") > contrast("#1a1a1a") ? "#e5e5e5" : "#1a1a1a" };
 }
 
-module.exports = { PRESET_APPEARANCE, COLOR_KEYS, normalizeAppearance, themeSourceFor, serverDataDir, readAppearance, chromeColors };
+module.exports = { PRESET_APPEARANCE, normalizeAppearance, themeSourceFor, serverDataDir, readAppearance, chromeColors };

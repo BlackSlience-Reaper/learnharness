@@ -191,6 +191,9 @@ export const SETTINGS_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "s
  * Replaced on every reading; never secrets. */
 export const CLAUDE_CODE_USAGE_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "claude-code-usage.json");
 
+/** Latest rate-limit readings from ChatGPT and Grok subscription responses. */
+export const SUBSCRIPTION_USAGE_FILE = path.join(/* turbopackIgnore: true */ DATA_ROOT, "subscription-usage.json");
+
 /**
  * User prompt-override files (settings-storage wave, 2026-09-19): the
  * per-segment system-prompt overrides mirroring the SOURCE layout
@@ -205,14 +208,6 @@ export const CLAUDE_CODE_USAGE_FILE = path.join(/* turbopackIgnore: true */ DATA
  * a vanished segment stops composing but stays on disk.
  */
 export const PROMPTS_OVERRIDE_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "prompts");
-
-/**
- * Imported custom themes (theme wave, 2026-11-04): one `<id>.json` per
- * theme (core/themes.ts ThemeFile shape), written by POST /api/themes and
- * listed beside the built-in presets. The settings record names the
- * active one by id (appearance.theme).
- */
-export const THEMES_DIR = path.join(/* turbopackIgnore: true */ DATA_ROOT, "themes");
 
 /**
  * THE AUTH/KEY STORE (auth-keys wave, 2026-09-19): BYOK provider keys in a

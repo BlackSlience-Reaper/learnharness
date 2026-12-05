@@ -91,6 +91,18 @@ Compaction summarizes older context for future requests; original messages remai
 
 LearnHarness retains its own educational summary prompt, plan continuity, scheduling, authorization, and persistence. A cut dropping no history does not summarize. Requests include the latest summary once, then the retained transcript; later summaries receive the prior summary once plus newly superseded material. Unresolved cutoffs retain the existing full-history fallback. Output-limit (`length`) summaries fail rather than checkpointing incomplete output.
 
+### Idle tidy
+
+Under **Settings → Agent → Context**, **Tidy up idle sessions** (on unless switched off; `compaction.idleTidy`) tidies a session once it has gone **Idle after** minutes (`compaction.idleMinutes`, default 30, at least 1) since its last turn settled. The default matches the keep-warm window, so a tidy normally starts after the cache has expired. Three things run, each behind its existing switch and session-kind rule:
+
+- **Graph extraction** extracts whatever teacher prose is still uncovered, even below the extraction chunk budget (teaching sessions, graph extraction on).
+- **The memory worker** processes everything past its watermark, even below its chunk budget (not intake sessions, memory auto-update on).
+- **Compaction** runs when the projected context is over **Idle compaction threshold** (`compaction.idleThresholdTokens`, default 100k, floored at 32k like the main threshold), or the main effective threshold if that is lower. The cut, kept tail and summary are the same as for a threshold compaction, and it stops keep-warm like any compaction.
+
+Every later turn settle restarts the countdown. A countdown that ends while a turn runs does nothing, since that turn's settle starts a new one. Idle sessions are tidied one at a time. Each step checks the session's own state (uncovered prose, memory watermark, projected context), so tidying a session that has nothing left does nothing.
+
+The countdowns live in the server process. After the server starts, the first session-list request (the app fetches it as soon as it opens) looks at the sessions active in the last 7 days (by `updatedAt`): one already idle long enough is queued, and one still inside its idle window gets a countdown for the time left. Implementation: [`server/idle-tidy.ts`](../src/server/idle-tidy.ts), wired in [`chat-handler.ts`](../src/server/chat-handler.ts).
+
 ### Optional reasoning-aware estimates (OpenAI Responses only)
 
 Under **Settings → Agent → Context**, immediately below the compaction threshold,

@@ -15,7 +15,6 @@ import type { GraphStore, SourceOrganizationStore } from "../core/ports.ts";
 import { jobStore } from "../store/jobs.ts";
 import { settingsStore } from "../store/settings.ts";
 import { memoryStore } from "../store/memory.ts";
-import { themeStore } from "../store/themes.ts";
 import { resolveSettings, type EffectiveSettings } from "../core/settings-resolution.ts";
 import { syncCustomProvider } from "./custom-provider.ts";
 import { configureWorkerRequestAdmission } from "../agent/worker-request-admission.ts";
@@ -26,7 +25,6 @@ export const stores = {
 	projectStore,
 	jobStore,
 	settingsStore,
-	themeStore,
 	memoryStore,
 };
 

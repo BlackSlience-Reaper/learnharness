@@ -1,6 +1,9 @@
 import { NATIVE_SUBSCRIPTIONS } from "../core/contracts/subscriptions.ts";
+import type { ChatGPTStatus } from "../core/contracts/chatgpt.ts";
+import { chatGPTRequest } from "../agent/chatgpt-bridge.ts";
+import { readSubscriptionUsage } from "../agent/subscription-usage.ts";
 import { subscriptionRequestOrigin } from "./desktop-access.ts";
-import { webSubscriptionOwner, webSubscriptionsEnabled, webSubscriptionStatus } from "./web-subscriptions.ts";
+import { webSubscriptionOwner, webSubscriptionsEnabled, webSubscriptionStatus, webSubscriptionUsage } from "./web-subscriptions.ts";
 
 // Lives in desktop-access.ts so proxy.ts can share it without loading the
 // subscription runtime; re-exported for existing callers.
@@ -17,9 +20,16 @@ function authorized(request: Request): boolean {
 function error(message: string, status: number) { return Response.json({ error: message }, { status, headers: HEADERS }); }
 export async function subscriptionControlsResponse(request: Request): Promise<Response> {
 	if (!webSubscriptionsEnabled()) return error("Web subscription controls are unavailable in desktop-owned mode.", 404);
-	if (!authorized(request)) return error("Subscription controls require a same-origin LearnHarness request.", 403);
+	if (!authorized(request)) return error("Subscription controls require a same-origin Lumen Study request.", 403);
 	try {
-		if (request.method === "GET") return Response.json(await webSubscriptionStatus(), { headers: HEADERS });
+		if (request.method === "GET") {
+			const query = new URL(request.url).searchParams;
+			if (query.get("op") !== "usage") return Response.json(await webSubscriptionStatus(), { headers: HEADERS });
+			const provider = NATIVE_SUBSCRIPTIONS.find(({ providerId }) => providerId === query.get("provider"));
+			if (!provider) return error("Unsupported connection.", 400);
+			const usage = await webSubscriptionUsage(provider.providerId).catch(() => null);
+			return Response.json({ usage }, { headers: HEADERS });
+		}
 		if (request.method !== "POST") return error("Unsupported method.", 405);
 		if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return error("Expected JSON.", 415);
 		// Bound both advertised and streamed input before parsing commands.
@@ -47,12 +57,23 @@ export async function subscriptionControlsResponse(request: Request): Promise<Re
 		return error("The subscription connection could not be changed. Retry or reconnect in Providers.", 400);
 	}
 }
+
+/** Passive readings are owned by the server in both web and desktop modes. */
+export async function subscriptionUsageResponse(request: Request): Promise<Response> {
+	if (!authorized(request)) return error("Subscription usage requires a same-origin Lumen Study request.", 403);
+	const provider = new URL(request.url).searchParams.get("provider");
+	if (provider !== "chatgpt" && provider !== "xai") return error("Unsupported connection.", 400);
+	if (provider === "xai") return Response.json({ usage: readSubscriptionUsage(provider) }, { headers: HEADERS });
+	const state = await chatGPTRequest<{ status: ChatGPTStatus }>("status").catch(() => null);
+	const usage = state ? readSubscriptionUsage(provider, state.status.activeId ?? undefined) : null;
+	return Response.json({ usage }, { headers: HEADERS });
+}
 /** One-use same-origin navigation. Full provider authorization URLs go only to
  * a top-level browser redirect, never status JSON, the SSE bus or application JS. */
 export async function subscriptionBrowserResponse(request: Request): Promise<Response> {
 	if (!webSubscriptionsEnabled()) return error("Unavailable.", 404);
 	const origin = subscriptionRequestOrigin(request);
-	if (!origin || (request.method === "POST" ? !authorized(request) : request.headers.get("sec-fetch-site") !== "same-origin")) return error("Open sign-in from LearnHarness.", 403);
+	if (!origin || (request.method === "POST" ? !authorized(request) : request.headers.get("sec-fetch-site") !== "same-origin")) return error("Open sign-in from Lumen Study.", 403);
 	const id = new URL(request.url).searchParams.get("id");
 	if (!id || !/^[0-9a-f-]{36}$/.test(id)) return error("This sign-in action is no longer available.", 410);
 	const target = await webSubscriptionOwner().takeBrowserAction(id, origin);

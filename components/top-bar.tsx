@@ -21,9 +21,10 @@
  * - SidebarToggle FIRST — the sidebar reopen when closed, with its
  *   Electron traffic-light gutter (lh-closed-toggle). Host knowledge
  *   pickers omit the action and reserve only the overlapping native gutter.
- * - border-b border-border px-3, gap-3 rhythm.
+ * - No bottom rule (Claude UI wave, 2026-12-05): the bar sits on the page
+ *   ground; px-3, gap-3 rhythm.
  *
- * The consumer brings the title (font-title text-3xl tracking-tight) and
+ * The consumer brings the title (text-sm font-medium, the Claude bar) and
  * any right-side controls. THE TITLE LAW (owner round 11, 2026-10-05):
  * the serif title names a session or a registered plugin view (plugin UI
  * ruling, 2026-11-01); chrome-less creation surfaces (home, both /chat/new
@@ -82,7 +83,7 @@ export function TopBar({
 		<header
 			ref={header}
 			onMouseDown={onMouseDown}
-			className={`${drag ? "lh-drag " : ""}${sidebarToggle ? "" : "lh-native-window-clearance "}lh-wco-gutter flex h-15 select-none items-center gap-3 border-b border-border px-3`}
+			className={`${drag ? "lh-drag " : ""}${sidebarToggle ? "" : "lh-native-window-clearance "}lh-wco-gutter flex h-15 select-none items-center gap-3 px-3`}
 		>
 			{sidebarToggle && <SidebarToggle />}
 			{children}

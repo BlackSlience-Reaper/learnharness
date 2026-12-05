@@ -4,7 +4,6 @@ import { SESSION_MODE_PLACEHOLDER, type SessionMode } from "@/components/session
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { SurfaceRegion, usePageSurfaceBoundary, useSurfaceChromeStyle } from "./plugin-surfaces";
-import { Conversation, ConversationContent, ConversationEmptyState } from "@/components/ai-elements/conversation";
 import { Composer } from "@/components/composer";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
 import { useFieldCycle } from "@/components/field-cycle";
@@ -194,26 +193,27 @@ export function DraftShell({
 			<div className="lh-drag absolute inset-x-0 top-0 h-13" aria-hidden="true" />
 			<div className="flex min-w-0 flex-1 flex-col">
 				<div ref={bodyRef} className="relative flex min-h-0 flex-1">
-					{/* The pointer-events pattern (953b22b): the sticky wrapper is
-					    pointer-events-none so nothing here blocks the empty-state
-					    area; the blob and the stats row re-enable it themselves. */}
-					<div className="pointer-events-none sticky bottom-0 mt-auto w-full">
-						<Conversation className="h-full min-w-0 flex-1" initial="instant">
-							<ConversationContent className="min-h-full gap-0 p-0">
-								<ConversationEmptyState
-									title={mode === "practice" ? "New practice session" : mode === "intake" ? "New intake" : "New session"}
-									description={
-										mode === "practice"
-											? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
-											: mode === "intake"
-											? "The intake reads what you attach, asks a few questions, and saves what it learns to Memory."
-											: "The teacher will open by probing what you already know."
-									}
-								/>
-							</ConversationContent>
-						</Conversation>
-						<div className="h-24 bg-gradient-to-t from-background via-background/85 to-transparent" />
-						<div className="bg-background pb-4">
+					{/* THE CENTERED START (Claude UI wave, 2026-12-05): an empty
+					    draft shows the greeting and the composer together, a little
+					    above the middle of the column, like Claude's start screen.
+					    The first send opens the session, whose dock sits at the
+					    bottom. The pointer-events pattern (953b22b): the wrapper is
+					    pointer-events-none so nothing here blocks the overlay area;
+					    the composer and the stats row re-enable it themselves. */}
+					<div className="pointer-events-none flex w-full flex-col justify-center pb-[12vh]">
+						<div className={`${DOCK} mb-8 text-center`}>
+							<h1 className="font-title text-4xl tracking-tight text-foreground">
+								{mode === "practice" ? "New practice session" : mode === "intake" ? "New intake" : "New session"}
+							</h1>
+							<p className="mt-3 text-sm text-muted-foreground">
+								{mode === "practice"
+									? "Pick nodes from your knowledge graph, describe what you want to practice, or bring your own problem."
+									: mode === "intake"
+									? "The intake reads what you attach, asks a few questions, and saves what it learns to Memory."
+									: "The teacher will open by probing what you already know."}
+							</p>
+						</div>
+						<div>
 							<div className={DOCK}>
 								<ComposerActions
 									picker={(picks.length > 0 || mode === "practice") && (
@@ -222,7 +222,7 @@ export function DraftShell({
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
-								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-2xl border bg-card shadow-lg">
+								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer)">
 									<Composer
 										busy={busy}
 										value={text}

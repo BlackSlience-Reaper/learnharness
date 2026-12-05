@@ -5,6 +5,7 @@ import { NATIVE_SUBSCRIPTIONS, type NativeSubscriptionScope } from "../core/cont
 import { nativeSubscriptionId, nativeSubscriptionBackgroundAllowed, subscriptionScope, subscriptionScopeCurrent, subscriptionAdmissionScope, subscriptionLease, subscriptionAbortController, subscriptionDenial } from "./subscription-bridge.ts";
 import { markUnadmittedUsage, type SubscriptionDispatchLifecycle } from "./subscription-request-cycle.ts";
 import { capturePreparedBackgroundPayload } from "./background-capture.ts";
+import { recordSubscriptionUsage } from "./subscription-usage.ts";
 
 export function nativeSubscriptionError(provider: string, message: string): string {
 	const label = NATIVE_SUBSCRIPTIONS.find((p) => p.logicalId === provider)?.label ?? "Subscription";
@@ -58,6 +59,10 @@ export function nativeSubscriptionStream(provider: Provider, background: () => b
 						check(); if (committed) throw new Error("Subscription requests do not retry after dispatch");
 						lifecycle?.beforeDispatch(subscriptionAdmissionScope(scope!)); committed = true; return fetch(input, init);
 					},
+					onResponse: nativeId === "xai" ? async (response, model) => {
+						if (scope && subscriptionScopeCurrent(scope)) recordSubscriptionUsage("xai", response.headers);
+						await options?.onResponse?.(response, model);
+					} : options?.onResponse,
 					onPayload: async (raw, model) => {
 						const replacement = await options?.onPayload?.(raw, model); check();
 						if (replacement === undefined) {

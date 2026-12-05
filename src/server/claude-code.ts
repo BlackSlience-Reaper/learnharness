@@ -25,7 +25,7 @@ function sameOriginRefusal(request: Request): Response | undefined {
 		|| request.headers.get("x-learnharness-claude-code") !== "1"
 		|| request.headers.get("sec-fetch-site") === "cross-site"
 		|| (request.method === "GET" ? supplied !== null && supplied !== origin : supplied !== origin)) {
-		return Response.json({ error: "Claude Code checks require a same-origin LearnHarness request." }, { status: 403, headers: HEADERS });
+		return Response.json({ error: "Claude Code checks require a same-origin Lumen Study request." }, { status: 403, headers: HEADERS });
 	}
 }
 
@@ -34,7 +34,7 @@ export async function claudeCodeInstallationResponse(
 	inspect = claudeCodeInstallationStatus,
 	enabled = claudeCodeEnabled,
 ): Promise<Response> {
-	if (request.method !== "GET") return Response.json({ error: "Claude Code checks require a same-origin LearnHarness request." }, { status: 403, headers: HEADERS });
+	if (request.method !== "GET") return Response.json({ error: "Claude Code checks require a same-origin Lumen Study request." }, { status: 403, headers: HEADERS });
 	const refusal = sameOriginRefusal(request);
 	if (refusal) return refusal;
 	if (!enabled()) return Response.json({ error: "Claude Code is disabled." }, { status: 403, headers: HEADERS });
@@ -60,7 +60,7 @@ export async function claudeCodeAuthResponse(
 		return Response.json({ login: claudeLoginProgress() }, { headers: HEADERS });
 	}
 	if (request.method === "POST") {
-		if (!desktop()) return error("Sign in from the LearnHarness desktop app, or run `claude auth login` in a terminal on this machine.", 403);
+		if (!desktop()) return error("Sign in from the Lumen Study desktop app, or run `claude auth login` in a terminal on this machine.", 403);
 		if (request.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") return error("Expected JSON.", 415);
 		let op: unknown;
 		try {

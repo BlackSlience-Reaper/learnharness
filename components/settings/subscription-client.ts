@@ -2,6 +2,7 @@
 
 import { useMemo } from "react";
 import type { ChatGPTControlBridge, ChatGPTStatus, NativeSubscriptionControlBridge, NativeSubscriptionProviderId, NativeSubscriptionStatus } from "@/src/core";
+import { parseSubscriptionUsage } from "@/src/core/subscription-usage";
 import { useNotifyHub, type createNotifyHub } from "@/components/server-events";
 
 type Hub = ReturnType<typeof createNotifyHub> | null;
@@ -58,6 +59,12 @@ export function createWebNativeBridge(hub: Hub): NativeSubscriptionControlBridge
 	const call = async (providerId: NativeSubscriptionProviderId, op: string, fields?: Record<string, unknown>) => { await control(providerId, op, fields); };
 	return {
 		status: async () => (await status()).native,
+		async usage(providerId) {
+			try {
+				const response = await fetch(`${PATH}?op=usage&provider=${providerId}`, { headers, cache: "no-store" });
+				return response.ok ? parseSubscriptionUsage((await response.json())?.usage) : null;
+			} catch { return null; }
+		},
 		login: (providerId, enabled) => call(providerId, "login", { enabled }),
 		cancel: (providerId) => call(providerId, "cancel"),
 		respond: (providerId, attemptId, promptId, value) => call(providerId, "respond", { attemptId, promptId, value }),

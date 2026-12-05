@@ -13,9 +13,11 @@
  */
 
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
-import type { AssistantCheck, AssistantFinding, ChatKind } from "./contracts/chat.ts";
+import type { AssistantCheck, AssistantCorrectionEdit, AssistantFinding, AssistantRedo, AssistantSeverity, ChatKind } from "./contracts/chat.ts";
 import { citationsToReadableText } from "./citations.ts";
 import { memoryTokens } from "./memory.ts";
+import { QUESTION_TOOLS } from "./pending.ts";
+import { parseQuestionInput } from "./tool-parts.ts";
 import {
 	failedOutputCallIds,
 	nativeInputCause,
@@ -198,15 +200,10 @@ export function messagesSinceLearner(messages: readonly LhMessage[]): LhMessage[
 	return messages.slice(lastLearnerIndex(messages) + 1);
 }
 
-/** Automatic repairs in a row before the assistant stops asking the teacher. */
+/** Before severities: automatic repairs in a row before the assistant
+ *  stopped asking the teacher. Errors now have no limit (owner, 2026-12-05);
+ *  old checks stopped by it still say so on their card. */
 export const ASSISTANT_REPAIR_LIMIT = 2;
-
-/** How many assistant-check notes reached the teacher since the learner last
- *  spoke: the count the repair limit applies to. Derived from the record, so
- *  any learner input resets it. */
-export function assistantRepairCount(messages: readonly LhMessage[]): number {
-	return messagesSinceLearner(messages).filter((message) => message.role === "custom" && message.customType === "assistant-check").length;
-}
 
 // ─── the assistant model's input ─────────────────────────────────────────────
 
@@ -496,77 +493,98 @@ export function buildAssistantCheckRequest(input: {
 	return { prompt: assistantCheckPrompt({ kind: input.kind, earlier, turn, failures: input.failures, renderOnly: input.renderOnly }) };
 }
 
+// ─── severities ──────────────────────────────────────────────────────────────
+
+/** A finding's severity. Checks saved before severities: what went to the
+ *  teacher automatically (render, presentation) reads as an error, a
+ *  possible mistake as a warning. */
+export function findingSeverity(finding: Pick<AssistantFinding, "category" | "severity">): AssistantSeverity {
+	return finding.severity ?? (finding.category === "content" ? "warning" : "error");
+}
+
+const SEVERITY_ORDER: Record<AssistantSeverity, number> = { error: 0, warning: 1, tip: 2 };
+export function compareSeverity(a: AssistantSeverity, b: AssistantSeverity): number {
+	return SEVERITY_ORDER[a] - SEVERITY_ORDER[b];
+}
+
+/** A check's findings: `render` findings pair with the reported failures in
+ *  order (the prompt lists them numbered and asks for one each) and carry
+ *  their failure; a failure the assistant said nothing about still gets a
+ *  finding, an error. Render findings beyond the failures, presentation and
+ *  content findings follow as the assistant wrote them. */
+export function checkFindings(failures: readonly RenderFailure[], findings: readonly AssistantFinding[]): AssistantFinding[] {
+	const render = findings.filter((finding) => finding.category === "render");
+	const paired = failures.map((failure, index): AssistantFinding => {
+		const recorded = { kind: failure.kind, ...(failure.language ? { language: failure.language } : {}), source: failure.source, error: failure.error };
+		const diagnosis = render[index];
+		return diagnosis
+			? { ...diagnosis, severity: findingSeverity(diagnosis), failure: recorded }
+			: { category: "render", severity: "error", summary: `${failureLabel(failure)} failed to render.`, detail: failure.error, failure: recorded };
+	});
+	return [
+		...paired,
+		...render.slice(failures.length),
+		...findings.filter((finding) => finding.category !== "render"),
+	].map((finding) => ({ ...finding, severity: findingSeverity(finding) }));
+}
+
 // ─── the note to the teacher ─────────────────────────────────────────────────
 
-export const ASSISTANT_STEER_INTRO = "Teaching assistant check: part of what you just sent did not display correctly for the learner. Fix it in this turn. Send the corrected part again (only that part, not the whole message), tell the learner in one line that it replaces the broken one, then continue where you left off.";
+export const ASSISTANT_NOTE_INTRO = "Teaching assistant check: the points below are wrong or broken in what you sent the learner. Fix each one in this turn: send only the corrected part (not the whole message), tell the learner in one line what it replaces, then continue where you left off. If, after checking, a point is not actually wrong, leave it and say nothing about it.";
+export const ASSISTANT_NOTE_NEXT_TURN_INTRO = "Teaching assistant check: the points below are wrong or broken in what you sent the learner earlier. While replying to the learner's latest input, fix each one: send only the corrected part (not the whole message) and say in one line what it replaces. If, after checking, a point is not actually wrong, leave it and say nothing about it.";
 export const ASSISTANT_STEER_PRACTICE_RULE = "Send it as plain text. Do not call conclude or problem for this; the current problem stays open.";
 
-/** The messages a card's buttons send as the learner. */
-export const ASSISTANT_REDO_NOW_TEXT = "Part of your last message did not display correctly. Please fix it before I answer.";
+/** What a learner-visible fallback sends (a click when automatic turns are off). */
 export const ASSISTANT_SEND_INTRO = "The teaching assistant flagged the following in your earlier message. Check each point and correct it if it is right:";
 
-/** What "Send to teacher" sends for these findings. */
-export function assistantSendText(findings: readonly AssistantFinding[]): string {
+/** The learner-visible message for these findings: Redo now when the
+ *  connection allows no automatic turn. */
+export function assistantSendText(findings: readonly Pick<AssistantFinding, "summary" | "detail">[]): string {
 	return `${ASSISTANT_SEND_INTRO}\n\n${findings.map((finding, index) => `${index + 1}. ${finding.summary}\n${finding.detail}`).join("\n\n")}`;
 }
 
-/** The split the two outcomes work from: `render` findings pair with the
- *  reported failures in order (the prompt lists them numbered and asks for
- *  one each); a failure the assistant said nothing about still gets a finding. */
-export function splitFindings(failures: readonly RenderFailure[], findings: readonly AssistantFinding[]): {
-	repairable: AssistantFinding[];
-	content: AssistantFinding[];
-	/** The assistant's finding for each failure, by failure index (undefined: none). */
-	diagnoses: Array<AssistantFinding | undefined>;
-	/** Render findings beyond the reported failures, and presentation findings. */
-	extra: AssistantFinding[];
-} {
-	const render = findings.filter((finding) => finding.category === "render");
-	const diagnoses = failures.map((_, index) => render[index]);
-	const extra = [...render.slice(failures.length), ...findings.filter((finding) => finding.category === "presentation")];
-	const repairable: AssistantFinding[] = [
-		...failures.map((failure, index): AssistantFinding => diagnoses[index] ?? {
-			category: "render",
-			summary: `${failureLabel(failure)} failed to render.`,
-			detail: failure.error,
-		}),
-		...extra,
-	];
-	return { repairable, content: findings.filter((finding) => finding.category === "content"), diagnoses, extra };
-}
-
-/** The model-facing text of the note. */
-export function assistantSteerText(input: {
-	kind: ChatKind | undefined;
-	failures: readonly RenderFailure[];
-	diagnoses: ReadonlyArray<AssistantFinding | undefined>;
-	extra: readonly AssistantFinding[];
-}): string {
-	const items: string[] = [];
-	for (const [index, failure] of input.failures.entries()) {
-		const diagnosis = input.diagnoses[index];
-		items.push([
-			`${failureLabel(failure)} failed to render. The learner saw this error and the raw source instead of the ${failure.kind === "math" ? "formula" : "figure"}:`,
+function noteItem(finding: AssistantFinding): string {
+	const failure = finding.failure;
+	if (failure) {
+		const label = failureLabel(failure as RenderFailure);
+		return [
+			`${label} failed to render. The learner saw this error and the raw source instead of the ${failure.kind === "math" ? "formula" : "figure"}:`,
 			indent(failure.error),
-			...(diagnosis ? [indent(`Likely cause and fix (from the teaching assistant): ${diagnosis.detail}`)] : []),
+			...(finding.detail !== failure.error ? [indent(`Likely cause and fix (from the teaching assistant): ${finding.detail}`)] : []),
 			"   Source that failed:",
 			indent(failure.source),
-		].join("\n"));
+		].join("\n");
 	}
-	for (const finding of input.extra) items.push(`(${finding.category}) ${finding.summary}\n${indent(finding.detail)}`);
-	const intro = input.kind === "practice" ? `${ASSISTANT_STEER_INTRO} ${ASSISTANT_STEER_PRACTICE_RULE}` : ASSISTANT_STEER_INTRO;
-	return `${intro}\n\n${items.map((item, index) => `${index + 1}. ${item}`).join("\n\n")}`;
+	return `(${finding.category}) ${finding.summary}\n${indent(finding.detail)}`;
 }
 
-export function assistantSteerId(checkId: string): string {
-	return `steer_${checkId}`;
+/** The model-facing text of a redo's note. */
+export function assistantRedoNoteText(input: { kind: ChatKind | undefined; findings: readonly AssistantFinding[]; when: "now" | "next-turn" }): string {
+	const base = input.when === "now" ? ASSISTANT_NOTE_INTRO : ASSISTANT_NOTE_NEXT_TURN_INTRO;
+	const intro = input.kind === "practice" ? `${base} ${ASSISTANT_STEER_PRACTICE_RULE}` : base;
+	return `${intro}\n\n${input.findings.map((finding, index) => `${index + 1}. ${noteItem(finding)}`).join("\n\n")}`;
+}
+
+/** The note telling the teacher what a side correction changed. */
+export function assistantCorrectionNoteText(edits: readonly AssistantCorrectionEdit[], optionsChanged: boolean): string {
+	const items = edits.map((edit, index) => `${index + 1}. In ${edit.toolCallId ? "your question" : "your message"}, this text:\n${indent(edit.original)}\n   now reads:\n${indent(edit.replacement)}`);
+	return [
+		"Teaching assistant correction: while the learner's question was open, parts of what you sent were wrong or broken, and they were corrected in place. The learner saw the corrected version, and your messages above already show it.",
+		items.join("\n\n"),
+		...(optionsChanged ? ["The question's options changed, so the learner's earlier choice was cleared and they chose again."] : []),
+		"Do not send these corrections again. Continue from the learner's latest input.",
+	].join("\n\n");
+}
+
+export function assistantSteerId(checkId: string, redoId: string): string {
+	return `steer_${checkId}_${redoId}`;
 }
 
 /** The marker the wake pipeline delivers. Never rendered: the check's card
  *  shows the learner what was found. No jobId in the details (it is not a job). */
-export function buildAssistantCheckSteer(chatId: string, checkId: string, content: string, failureKeys: readonly string[] = []): LhMarkerMessage {
+export function buildAssistantCheckSteer(chatId: string, checkId: string, steerId: string, content: string, failureKeys: readonly string[] = []): LhMarkerMessage {
 	return {
-		id: assistantSteerId(checkId),
+		id: steerId,
 		role: "custom",
 		customType: "assistant-check",
 		content,
@@ -576,33 +594,137 @@ export function buildAssistantCheckSteer(chatId: string, checkId: string, conten
 	};
 }
 
-/** Whether a check's note has reached the transcript. */
-export function assistantRepairDelivered(check: Pick<AssistantCheck, "repair">, messages: readonly LhMessage[]): boolean {
-	return !!check.repair && messages.some((message) => message.id === check.repair!.steerId);
+/** A check's redos, with an old check's single note read as one. */
+export function redosOf(check: Pick<AssistantCheck, "redos" | "repair" | "findings">): AssistantRedo[] {
+	if (check.redos) return check.redos;
+	if (!check.repair) return [];
+	const findings = check.findings.flatMap((finding, index) => finding.category === "content" ? [] : [index]);
+	return [{ id: "r_legacy", findings, at: "", via: "now", steerId: check.repair.steerId, content: check.repair.content }];
+}
+
+/** Whether a redo's note has reached the transcript. */
+export function redoDelivered(redo: Pick<AssistantRedo, "steerId">, messages: readonly LhMessage[]): boolean {
+	return !!redo.steerId && messages.some((message) => message.id === redo.steerId);
+}
+
+/** A note still owed to the teacher: written, not yet in the transcript.
+ *  `now` notes are queued at once; `next-turn` notes and a finished
+ *  correction's note ride the next learner-started turn. */
+export function redoOwed(redo: AssistantRedo, messages: readonly LhMessage[]): boolean {
+	return !!redo.steerId && !!redo.content && !redoDelivered(redo, messages);
+}
+
+/** The redos whose notes ride a learner-started turn. */
+export function ridesNextTurn(redo: AssistantRedo): boolean {
+	return redo.via === "next-turn" || redo.via === "correction";
 }
 
 // ─── the card ────────────────────────────────────────────────────────────────
 
+/** `open`: nothing done yet. `fixing`: a note waits for the teacher, or a
+ *  correction is being written. `fixed`: the note reached the teacher.
+ *  `next-turn`: the note waits for the next learner-started turn.
+ *  `corrected`: fixed in place. `unchanged`: the teacher checked and found
+ *  nothing to change. `failed`: the correction could not be made. */
+export type AssistantFindingStatus = "open" | "fixing" | "fixed" | "next-turn" | "corrected" | "unchanged" | "failed";
+
+export interface AssistantFindingView {
+	/** Index in the check's findings: what the card's buttons name. */
+	index: number;
+	category: AssistantFinding["category"];
+	severity: AssistantSeverity;
+	summary: string;
+	detail: string;
+	status: AssistantFindingStatus;
+	/** A done correction's edits. */
+	edits?: AssistantCorrectionEdit[];
+	optionsChanged?: { toolCallId: string; redoId: string };
+	/** The teacher's words on why it changed nothing (or not everything). */
+	reason?: string;
+}
+
+/** Before `unchanged` existed, an empty correction was saved as failed with this error. */
+const LEGACY_UNCHANGED_ERROR = "The teacher found nothing to change.";
+
 /** A saved check as the client reads it (GET /api/chats/:id/assistant-checks). */
-export type AssistantCheckView = Omit<AssistantCheck, "repair" | "failureKeys"> & {
-	/** `queued`: the note waits for the teacher's next turn. `delivered`: it is in the transcript. */
-	repair?: "queued" | "delivered";
-};
+export interface AssistantCheckView {
+	id: string;
+	messageId: string;
+	at: string;
+	/** Not dismissed, most severe first. */
+	findings: AssistantFindingView[];
+	/** Errors were not redone automatically: why. */
+	manual?: "limit" | "background-off";
+}
+
+/** The card's view of a check, or null when nothing on it is left to show. */
+export function assistantCheckView(check: AssistantCheck, messages: readonly LhMessage[]): AssistantCheckView | null {
+	if (check.dismissedAt) return null;
+	const redos = redosOf(check);
+	const findings: AssistantFindingView[] = [];
+	for (const [index, finding] of check.findings.entries()) {
+		if (finding.dismissedAt) continue;
+		const redo = redos.filter((entry) => entry.findings.includes(index)).at(-1);
+		let status: AssistantFindingStatus = "open";
+		let edits: AssistantCorrectionEdit[] | undefined;
+		let optionsChanged: AssistantFindingView["optionsChanged"];
+		let reason: string | undefined;
+		if (redo?.via === "correction") {
+			const correction = redo.correction;
+			const state = correction?.state === "failed" && correction.error === LEGACY_UNCHANGED_ERROR ? "unchanged" : correction?.state ?? "failed";
+			status = state === "running" ? "fixing" : state === "done" ? "corrected" : state === "unchanged" ? "unchanged" : "failed";
+			reason = correction?.reason;
+			if (state === "done") {
+				edits = redo.correction?.edits;
+				if (redo.correction?.optionsChanged) optionsChanged = { ...redo.correction.optionsChanged, redoId: `${check.id}:${redo.id}` };
+			}
+		} else if (redo) {
+			status = redoDelivered(redo, messages) ? "fixed" : redo.via === "now" ? "fixing" : "next-turn";
+		} else if (check.sentAt && finding.category === "content") {
+			status = "fixed";
+		}
+		findings.push({
+			index, category: finding.category, severity: findingSeverity(finding), summary: finding.summary, detail: finding.detail, status,
+			...(edits ? { edits } : {}), ...(optionsChanged ? { optionsChanged } : {}), ...(reason ? { reason } : {}),
+		});
+	}
+	if (findings.length === 0) return null;
+	findings.sort((a, b) => compareSeverity(a.severity, b.severity) || a.index - b.index);
+	return { id: check.id, messageId: check.messageId, at: check.at, findings, ...(check.manual ? { manual: check.manual } : {}) };
+}
 
 // ─── where a card shows ──────────────────────────────────────────────────────
 
 /** Per assistant view message, the part index a check's card renders before
  *  (parts.length: after the last part): right after the step its anchor
- *  message produced. A dismissed check, or one whose anchor is not in the
- *  view, has no place. */
-export function assistantCheckAnchors<T extends Pick<AssistantCheck, "messageId" | "dismissedAt">>(view: readonly LhViewMessage[], checks: readonly T[]): Map<string, Map<number, T[]>> {
+ *  message produced. An anchor the view shows no step for (a turn ending in
+ *  a recap moved above its delivery projects nothing) falls back to the
+ *  nearest earlier assistant message of `record` that has one. A dismissed
+ *  check, or one with no place in the view, is left out. */
+export function assistantCheckAnchors<T extends Pick<AssistantCheck, "messageId" | "dismissedAt">>(view: readonly LhViewMessage[], checks: readonly T[], record: readonly Pick<LhMessage, "id" | "role">[] = []): Map<string, Map<number, T[]>> {
 	const out = new Map<string, Map<number, T[]>>();
 	const shown = checks.filter((check) => !check.dismissedAt);
 	if (shown.length === 0) return out;
+	const stepped = new Set<string>();
+	for (const message of view) {
+		if (message.role !== "assistant") continue;
+		for (const part of message.parts) if (part.type === "step-start" && typeof part.sourceMessageId === "string") stepped.add(part.sourceMessageId);
+	}
+	const placeOf = (anchor: string): string => {
+		if (stepped.has(anchor)) return anchor;
+		const at = record.findIndex((message) => message.id === anchor);
+		for (let i = at - 1; i >= 0; i--) {
+			const message = record[i]!;
+			if (message.role === "user") break; // never above the learner's input
+			if (message.role === "assistant" && stepped.has(message.id)) return message.id;
+		}
+		return anchor;
+	};
+	const anchorOf = new Map(shown.map((check) => [check, placeOf(check.messageId)] as const));
 	for (const message of view) {
 		if (message.role !== "assistant") continue;
 		for (const check of shown) {
-			const start = message.parts.findIndex((part) => part.type === "step-start" && part.sourceMessageId === check.messageId);
+			const start = message.parts.findIndex((part) => part.type === "step-start" && part.sourceMessageId === anchorOf.get(check));
 			if (start === -1) continue;
 			let end = message.parts.length;
 			for (let i = start + 1; i < message.parts.length; i++) {
@@ -616,4 +738,123 @@ export function assistantCheckAnchors<T extends Pick<AssistantCheck, "messageId"
 		}
 	}
 	return out;
+}
+
+// ─── side corrections ────────────────────────────────────────────────────────
+//
+// With a question open the teacher cannot take a turn (the question's call
+// must be closed first), so a redo then rewrites the broken parts in place:
+// a side call proposes exact replacements, and they are applied to the
+// teacher's own messages since the learner last spoke.
+
+/** One replacement a side call proposes. No `toolCallId`: the text is in
+ *  the message's prose. */
+export interface CorrectionEditRequest {
+	messageId: string;
+	toolCallId?: string;
+	find: string;
+	replace: string;
+}
+
+function countIn(haystack: string, needle: string): number {
+	if (!needle) return 0;
+	let count = 0;
+	for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + needle.length)) count++;
+	return count;
+}
+
+function stringLeaves(value: unknown, out: string[]): void {
+	if (typeof value === "string") out.push(value);
+	else if (Array.isArray(value)) for (const item of value) stringLeaves(item, out);
+	else if (value && typeof value === "object") for (const item of Object.values(value)) stringLeaves(item, out);
+}
+
+function replaceInLeaves(value: unknown, find: string, replace: string): unknown {
+	if (typeof value === "string") return value.includes(find) ? value.replace(find, () => replace) : value;
+	if (Array.isArray(value)) return value.map((item) => replaceInLeaves(item, find, replace));
+	if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, replaceInLeaves(item, find, replace)]));
+	return value;
+}
+
+function optionsOf(value: unknown, out: unknown[] = []): unknown[] {
+	if (Array.isArray(value)) for (const item of value) optionsOf(item, out);
+	else if (value && typeof value === "object") {
+		for (const [key, item] of Object.entries(value)) {
+			if (key === "options") out.push(item);
+			else optionsOf(item, out);
+		}
+	}
+	return out;
+}
+
+/** The tool calls a correction may edit: what the learner reads as the
+ *  teacher's words (a send_to_user message, a question). */
+function editableCall(name: string): boolean {
+	return name === SEND_TO_USER_TOOL || (QUESTION_TOOLS as readonly string[]).includes(name);
+}
+
+/** The teacher's messages a correction may edit, as the side call reads
+ *  them: each message's prose, and each editable call's arguments. */
+export function correctionTargetsText(messages: readonly LhMessage[]): string {
+	const out: string[] = [];
+	for (const message of messagesSinceLearner(messages)) {
+		if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") continue;
+		const prose = message.content.flatMap((block) => block.type === "text" && block.text.trim() ? [block.text] : []).join("\n\n");
+		if (prose) out.push(`[message ${message.id}, prose]\n${prose}`);
+		for (const block of message.content) {
+			if (block.type === "toolCall" && editableCall(block.name)) out.push(`[message ${message.id}, tool call ${block.id} (${block.name}) arguments]\n${json(block.arguments, 20_000)}`);
+		}
+	}
+	return out.join("\n\n");
+}
+
+/** Apply a side call's replacements to the record's messages. Each `find`
+ *  must occur exactly once in its target (the message's prose, or the
+ *  call's string arguments, read as stored, not as JSON), and an edited
+ *  question must still be a valid question. Pure; returns the problem
+ *  instead when an edit cannot be applied. */
+export function applyCorrectionEdits(messages: readonly LhMessage[], edits: readonly CorrectionEditRequest[]):
+	| { ok: true; messages: LhMessage[]; edits: AssistantCorrectionEdit[]; optionsChanged?: { toolCallId: string } }
+	| { ok: false; problem: string } {
+	if (edits.length === 0) return { ok: false, problem: "No edits were given." };
+	const allowed = new Set(messagesSinceLearner(messages).map((message) => message.id));
+	const next = [...messages];
+	const applied: AssistantCorrectionEdit[] = [];
+	let optionsChanged: { toolCallId: string } | undefined;
+	for (const [n, edit] of edits.entries()) {
+		const label = `Edit ${n + 1}`;
+		if (!edit.find || edit.find === edit.replace) return { ok: false, problem: `${label}: find must be non-empty and differ from replace.` };
+		const index = next.findIndex((message) => message.id === edit.messageId);
+		const message = next[index];
+		if (!message || message.role !== "assistant" || !allowed.has(message.id)) return { ok: false, problem: `${label}: message ${edit.messageId} is not one of the teacher's messages listed.` };
+		if (edit.toolCallId === undefined) {
+			const count = message.content.reduce((sum, block) => sum + (block.type === "text" ? countIn(block.text, edit.find) : 0), 0);
+			if (count !== 1) return { ok: false, problem: `${label}: the text to find occurs ${count} times in the prose of message ${edit.messageId}; it must occur exactly once. Quote more of it.` };
+			let done = false;
+			const content = message.content.map((block) => {
+				if (done || block.type !== "text" || !block.text.includes(edit.find)) return block;
+				done = true;
+				return { ...block, text: block.text.replace(edit.find, () => edit.replace) };
+			});
+			next[index] = { ...message, content } as LhMessage;
+		} else {
+			const blockIndex = message.content.findIndex((block) => block.type === "toolCall" && block.id === edit.toolCallId);
+			const block = message.content[blockIndex];
+			if (!block || block.type !== "toolCall" || !editableCall(block.name)) return { ok: false, problem: `${label}: tool call ${edit.toolCallId} is not an editable call of message ${edit.messageId}.` };
+			const leaves: string[] = [];
+			stringLeaves(block.arguments, leaves);
+			const count = leaves.reduce((sum, leaf) => sum + countIn(leaf, edit.find), 0);
+			if (count !== 1) return { ok: false, problem: `${label}: the text to find occurs ${count} times in the arguments of tool call ${edit.toolCallId} (read as the stored strings, not as JSON escapes); it must occur exactly once. Quote more of it.` };
+			const args = replaceInLeaves(block.arguments, edit.find, edit.replace) as typeof block.arguments;
+			if ((QUESTION_TOOLS as readonly string[]).includes(block.name)) {
+				if (!parseQuestionInput(block.name, args)) return { ok: false, problem: `${label}: the edited question is no longer a valid ${block.name} call.` };
+				if (JSON.stringify(optionsOf(block.arguments)) !== JSON.stringify(optionsOf(args))) optionsChanged = { toolCallId: block.id };
+			}
+			const content = [...message.content];
+			content[blockIndex] = { ...block, arguments: args };
+			next[index] = { ...message, content } as LhMessage;
+		}
+		applied.push({ messageId: edit.messageId, ...(edit.toolCallId ? { toolCallId: edit.toolCallId } : {}), original: edit.find, replacement: edit.replace });
+	}
+	return { ok: true, messages: next, edits: applied, ...(optionsChanged ? { optionsChanged } : {}) };
 }

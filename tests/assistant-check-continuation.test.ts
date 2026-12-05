@@ -294,15 +294,18 @@ describe("the service", () => {
 		assert.ok(runs[2]!.prompt.includes("[TEACHER] 第二轮") && runs[2]!.prompt.includes("[TEACHER] 第三轮"), "what the second check added is context now");
 	});
 
-	it("a render failure reported after the turn was checked looks at the same turn again: a fresh prompt, limited to the failure", async () => {
+	it("a render failure reported after the turn was checked makes no model call: the cached prompt is left for the next turn", async () => {
 		const h = harness();
 		const turn = [prose(`看图：\n\n\`\`\`tikz\n${TIKZ}\n\`\`\`\n\n继续。`)];
 		const chatId = session([learner("开始"), ...turn]);
 		await h.checker.turnSettled(chatId, turn.map((message) => message.id));
 		await h.checker.renderFailures(chatId, [failure]);
+		assert.equal(h.state.runs.length, 1);
+		const next = [prose("下一步。")];
+		chatStore.saveMessages(chatId, [...chatStore.getChat(chatId)!.messages, learner("好"), ...next]);
+		await h.checker.turnSettled(chatId, next.map((message) => message.id));
 		assert.equal(h.state.runs.length, 2);
-		assert.equal(h.state.runs[1]!.cachedPrefixLength, undefined);
-		assert.ok(h.state.runs[1]!.prompt.includes("Scope of this check: the render failures listed above only."));
+		assert.notEqual(h.state.runs[1]!.cachedPrefixLength, undefined, "the second review continues the first");
 	});
 
 	it("the budget follows the assistant model's context window: over half of it, the check starts fresh", async () => {

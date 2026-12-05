@@ -30,7 +30,7 @@
  * lands here.
  */
 
-import { isBuiltinThemeId, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
+import { isBuiltinThemeId, resolveTheme, type AgentSettings, type AppearanceSettings, type ChatSettings, type ModelsSettings } from "@/src/core";
 import {
 	SETTINGS_SECTIONS,
 	allSegmentPaths,
@@ -41,7 +41,6 @@ import {
 	promptOverrides,
 	readSettingsRecord,
 	refreshWorkerRequestAdmission,
-	themeStore,
 	validateChatSettings,
 	validateModelsSettings,
 	writeSettingsRecord,
@@ -88,17 +87,17 @@ export async function PUT(request: Request, ctx: { params: Promise<{ section: st
 			return Response.json({ error: verdict.error, supported: verdict.supported }, { status: 400 });
 		}
 	}
-	// A newly selected theme must exist. A saved theme whose file vanished
-	// already renders as Default: heal that unchanged reference on write,
-	// rather than trapping unrelated font/size/ligature edits behind a 400.
+	// A newly selected theme must be a built-in. A saved id from a retired
+	// preset already renders as its Claude counterpart: heal that unchanged
+	// reference on write, rather than trapping unrelated edits behind a 400.
 	if (section === "appearance") {
 		const appearance = parsed.settings as AppearanceSettings;
 		const theme = appearance.theme;
-		if (theme !== undefined && !isBuiltinThemeId(theme) && themeStore.readTheme(theme) === null) {
+		if (theme !== undefined && !isBuiltinThemeId(theme)) {
 			if (theme !== record.appearance?.theme) {
 				return Response.json({ error: `unknown theme "${theme}"` }, { status: 400 });
 			}
-			appearance.theme = "default";
+			appearance.theme = resolveTheme(theme).id;
 		}
 	}
 	if (section === "agent") {

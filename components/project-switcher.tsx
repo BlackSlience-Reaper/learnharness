@@ -119,7 +119,7 @@ export function ProjectSwitcher({ onDropSessions }: { onDropSessions?: (projectI
 	};
 
 	return (
-		<div className="lh-no-drag px-3 pb-1">
+		<div className="lh-no-drag px-2 pb-1">
 			<button ref={anchorRef} type="button" data-testid="project-switcher" aria-haspopup="menu" aria-expanded={open} title="Switch project"
 				onClick={() => setOpen((o) => !o)}
 				onDragOver={onDropSessions ? (e) => {
@@ -128,10 +128,10 @@ export function ProjectSwitcher({ onDropSessions }: { onDropSessions?: (projectI
 					e.dataTransfer.dropEffect = "move";
 					if (!open) { setOpen(true); setOpenedByDrag(true); }
 				} : undefined}
-				className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-xs uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+				className="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-foreground transition-colors hover:bg-accent">
 				<span className="sr-only">Project:</span>
 				<span data-testid="project-current-name" className="min-w-0 flex-1 truncate text-left">{currentProject.name}</span>
-				<ChevronsUpDownIcon aria-hidden="true" className="size-3 shrink-0" />
+				<ChevronsUpDownIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
 			</button>
 			{open && (
 				<MenuShell onClose={() => { setOpen(false); return "closed"; }} anchorRef={anchorRef} testid="project-menu" preferredSide="down" align="left"

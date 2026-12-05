@@ -5,6 +5,10 @@ import { MAX_IMPORT_BODY_BYTES } from "./lib/notes-import-limits.ts";
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string; homepage: string };
 
 const nextConfig: NextConfig = {
+	// The build type-checks the app without tests/ (tsconfig.build.json
+	// extends tsconfig.json): legacy tests are not maintained and must not
+	// block a desktop build. Editors and `tsc -p tsconfig.json` still see them.
+	typescript: { tsconfigPath: "tsconfig.build.json" },
 	// Public build metadata only; no new runtime Electron version API.
 	env: { LH_VERSION: pkg.version, LH_HOMEPAGE: pkg.homepage },
 	// Leave multipart headroom above the 25 MiB file allowance. This is a

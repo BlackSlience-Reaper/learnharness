@@ -7,9 +7,14 @@ const NEUTRALS = [
   { color: "rgb(34, 34, 34)", original: "#222222", variable: "--rich-code-blocks-carbon" },
   { color: "rgb(102, 102, 102)", original: "#666666", variable: "--rich-code-blocks-hydrogen" },
 ] as const;
+// Pure white paint (legend boxes, label backgrounds that knock out lines,
+// hollow markers) follows the host's theme Background, so theme-colored text
+// on it stays readable in dark themes and knock-outs still match the page.
+const WHITE = { color: "rgb(255, 255, 255)", original: "#ffffff", variable: "--rich-code-blocks-white" } as const;
 
 /** Theme only a freshly sanitized tree. No model-authored CSS is admitted.
- * Colored paint, white fills, opacity and structural masking remain intact.
+ * Colored paint, opacity and structural masking remain intact; white paint
+ * follows theme Background.
  * TikZ gradients/patterns are intentional artwork, not ordinary neutral ink;
  * SMILES gradients instead carry the bond/atom palette and must follow its ink.
  */
@@ -41,17 +46,17 @@ export function prepareInk(svg: SVGSVGElement, language: Language): void {
     // currentColor needs the frozen original color, not the transcript ink.
     if (!element.hasAttribute("fill")) element.setAttribute("fill", fill);
     if (!element.hasAttribute("stroke")) element.setAttribute("stroke", stroke);
-    for (const neutral of NEUTRALS) element.style.setProperty(neutral.variable, neutral.original);
+    for (const neutral of [...NEUTRALS, WHITE]) element.style.setProperty(neutral.variable, neutral.original);
   }
   const parser = document.createElement("span").style;
-  const palette = language === "smiles" ? NEUTRALS : NEUTRALS.slice(0, 1);
+  const palette = [...(language === "smiles" ? NEUTRALS : NEUTRALS.slice(0, 1)), WHITE];
   for (const element of elements) {
     if (protectedElements.has(element)) continue;
     for (const attribute of ["fill", "stroke", "color", "stop-color"]) {
       const paint = element.getAttribute(attribute);
       if (!paint) continue;
       parser.color = ""; parser.color = paint;
-      const canonical = parser.color === "black" ? "rgb(0, 0, 0)" : parser.color;
+      const canonical = parser.color === "black" ? "rgb(0, 0, 0)" : parser.color === "white" ? "rgb(255, 255, 255)" : parser.color;
       const neutral = palette.find(entry => entry.color === canonical);
       if (neutral) element.setAttribute(attribute, `var(${neutral.variable})`);
     }

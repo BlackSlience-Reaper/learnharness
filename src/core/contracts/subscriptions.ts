@@ -57,6 +57,7 @@ export interface NativeSubscriptionScope {
 
 export interface NativeSubscriptionControlBridge {
 	status(): Promise<NativeSubscriptionStatus[]>;
+	usage?(providerId: NativeSubscriptionProviderId): Promise<SubscriptionUsageReading | null>;
 	login(providerId: NativeSubscriptionProviderId, enabled?: boolean): Promise<void>;
 	cancel(providerId: NativeSubscriptionProviderId): Promise<void>;
 	respond(providerId: NativeSubscriptionProviderId, attemptId: string, promptId: string, value: string): Promise<void>;
@@ -65,4 +66,22 @@ export interface NativeSubscriptionControlBridge {
 	disconnect(providerId: NativeSubscriptionProviderId): Promise<void>;
 	consent(providerId: NativeSubscriptionProviderId, enabled: boolean): Promise<void>;
 	onChange(listener: () => void): () => void;
+}
+
+/** Plan usage for one subscription, in the same shape as Claude Code's meters. */
+export type SubscriptionUsageProviderId = "chatgpt" | NativeSubscriptionProviderId;
+export interface SubscriptionUsageWindow {
+	/** "Current session", "This week", "Premium requests", "Requests per minute"… */
+	label: string;
+	/** Percent of the window used, 0-100; null when only a count is known. */
+	utilization: number | null;
+	/** ISO time the window resets; null when unknown. */
+	resetsAt: string | null;
+	/** Optional count line, e.g. "212 of 300". */
+	detail?: string | null;
+}
+export interface SubscriptionUsageReading {
+	windows: SubscriptionUsageWindow[];
+	/** ISO time the reading was taken. */
+	observedAt: string;
 }

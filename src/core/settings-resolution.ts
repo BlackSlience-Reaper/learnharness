@@ -240,11 +240,8 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			theme: appearance.theme ?? factoryAppearance.theme,
 			background: appearance.background ?? factoryAppearance.background,
 			colors: appearance.colors ?? factoryAppearance.colors,
-			fontFamily: appearance.fontFamily ?? factoryAppearance.fontFamily,
 			proseFontSize: appearance.proseFontSize ?? factoryAppearance.proseFontSize,
 			codeLigatures: appearance.codeLigatures ?? factoryAppearance.codeLigatures,
-			sessionNameSerif: appearance.sessionNameSerif ?? factoryAppearance.sessionNameSerif,
-			uiStyle: appearance.uiStyle ?? factoryAppearance.uiStyle,
 			compactSessionList: appearance.compactSessionList ?? factoryAppearance.compactSessionList,
 			transcriptMaxWidth: appearance.transcriptMaxWidth ?? factoryAppearance.transcriptMaxWidth,
 			adaptiveQuestions: appearance.adaptiveQuestions ?? factoryAppearance.adaptiveQuestions,
@@ -271,6 +268,9 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 		compaction: {
 			thresholdTokens: record?.compaction?.thresholdTokens ?? FACTORY_SETTINGS.compaction.thresholdTokens,
 			includeReasoning: record?.compaction?.includeReasoning ?? FACTORY_SETTINGS.compaction.includeReasoning,
+			idleTidy: record?.compaction?.idleTidy ?? FACTORY_SETTINGS.compaction.idleTidy,
+			idleMinutes: record?.compaction?.idleMinutes ?? FACTORY_SETTINGS.compaction.idleMinutes,
+			idleThresholdTokens: record?.compaction?.idleThresholdTokens ?? FACTORY_SETTINGS.compaction.idleThresholdTokens,
 		},
 		memory: {
 			enabled: record?.memory?.enabled ?? FACTORY_SETTINGS.memory.enabled,

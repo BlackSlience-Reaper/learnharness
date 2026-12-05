@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils";
  * starts under its parent's folder icon — Chains' alignment rule without its
  * checkbox column. */
 export const SIDEBAR_TREE_INDENT = 18;
-export const sidebarRowPadding = (depth: number) => 12 + depth * SIDEBAR_TREE_INDENT;
+export const sidebarRowPadding = (depth: number) => 20 + depth * SIDEBAR_TREE_INDENT;
 /** The chevron glyph sits ~4.7px inside its 14px box; folder rows start that
  * much earlier so the visible arrow lines up with session titles. */
 const CHEVRON_INSET = 4;
@@ -33,7 +33,8 @@ export const sidebarRowBox = (depth: number) => ({ marginLeft: sidebarRuleInset(
 export const sidebarFolderBox = (depth: number) => ({ marginLeft: sidebarRuleInset(depth), paddingLeft: sidebarRowPadding(depth) - CHEVRON_INSET - sidebarRuleInset(depth) });
 
 export const SIDEBAR_COMPACT_ROW = "h-8";
-export const sidebarNameFont = (compact: boolean) => compact ? "font-ui font-normal text-sm leading-5" : "font-prose font-normal text-(length:--lh-prose-size)";
+/** Session and folder names: 14px sans in both list densities. */
+export const sidebarNameFont = (_compact: boolean) => "font-ui font-normal text-sm leading-5";
 
 export function SidebarFolderRule({ depth, edge }: { depth: number; edge: "top" | "bottom" }) {
 	return <div aria-hidden="true" data-sidebar-folder-rule={edge} className={cn("pointer-events-none absolute right-0 z-10 border-b border-border/60", edge === "top" ? "top-0" : "bottom-0")} style={{ left: sidebarRuleInset(depth) }} />;

@@ -5,6 +5,7 @@ import { transformMessages } from "@earendil-works/pi-ai/api/transform-messages"
 import { chatGPTAbortController, chatGPTScope, chatGPTScopeCurrent, chatGPTLease, chatGPTDenial } from "./chatgpt-bridge.ts";
 import type { AdmissionScope, ChatGPTDispatchLifecycle } from "./chatgpt-request-cycle.ts";
 import { capturePreparedBackgroundPayload } from "./background-capture.ts";
+import { recordSubscriptionUsage } from "./subscription-usage.ts";
 
 const USAGE = "https://chatgpt.com/settings/usage";
 export const CHATGPT_IMAGE_BYTE_BUDGET = 30 * 1024 * 1024;
@@ -118,6 +119,10 @@ export function chatGPTStream(background: () => boolean, lifecycle?: ChatGPTDisp
 						lifecycle?.beforeDispatch(scope!);
 						committed = true;
 						return delegate(input, init);
+					},
+					onResponse: async (response, model) => {
+						recordSubscriptionUsage("chatgpt", response.headers, credentials.accountId);
+						await options?.onResponse?.(response, model);
 					},
 					onPayload: async (raw, model) => {
 						const replacement = await options?.onPayload?.(raw, model);

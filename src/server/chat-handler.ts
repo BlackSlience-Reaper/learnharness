@@ -73,8 +73,9 @@ import { createMemoryWorker } from "../agent/subagents/memory-worker.ts";
 import { hasProbeDone, hasUnresolvedQuestion, pendingPluginQuestionOf, pluginQuestionCallsOf, questionCallsOf } from "../core/native-messages.ts";
 import { samePluginQuestionOccurrence } from "../core/plugin-questions.ts";
 import { composeInstructions } from "../agent/teacher-agent.ts";
-import { ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight } from "./compaction.ts";
+import { awaitCompaction, ensureCompacted, kickCompaction, effectiveThresholdTokens, projectedContextTokens, compactionInFlight, type CompactionDeps } from "./compaction.ts";
 import { armKeepWarm, discardKeepWarm, keepWarmEngine } from "./cache-keep-warm.ts";
+import { armIdleTidy, installIdleTidy } from "./idle-tidy.ts";
 import { COMPACTION_RESERVE_TOKENS } from "../core/compaction.ts";
 import { catalogContextLimits, refreshConnectionCatalog } from "./model-catalog.ts";
 import { emit } from "../core/events.ts";
@@ -181,6 +182,36 @@ export const memoryWorker = createMemoryWorker({
 		providerKeyPresent(provider) ? null : providerKeyMissingEnvelope(provider, [tier]),
 });
 
+/** IDLE TIDY (idle-tidy.ts): the work an idle session gets — the same three
+ *  channels as turn settle, with the extraction and memory chunk budgets
+ *  lifted and compaction at the lower idle threshold. Each channel keeps its
+ *  own switches and session-kind rules. Resolves once all three are done. */
+async function tidyIdleSession(chatId: string): Promise<void> {
+	const record = stores.chatStore.getChat(chatId);
+	if (!record) return;
+	console.info(`[chat ${chatId}] idle tidy`);
+	const effective = effectiveSettings();
+	const work: Promise<void>[] = [];
+	if (record.kind !== "practice" && record.kind !== "intake" && extractionEnabled(effective.graph)) {
+		const projectId = projectIdOf(record);
+		// Threshold 1: any uncovered teacher prose at all.
+		work.push(triggerExtraction({ chatStore: stores.chatStore, graphStore: graphStoreFor(projectId) }, extractionFor(projectId), chatId, 1));
+	}
+	if (record.kind !== "intake" && memoryAutoUpdateEnabled(effective.memory)) {
+		work.push(triggerMemoryUpdate(memoryWorker, chatId, { force: true }));
+	}
+	if (!compactionInFlight(chatId)) {
+		kickCompaction(() => backgroundCompactionDeps(chatId, effective.compaction.idleThresholdTokens), chatId);
+	}
+	work.push(awaitCompaction(chatId));
+	await Promise.all(work);
+}
+
+installIdleTidy({
+	settings: () => effectiveSettings().compaction,
+	listChats: () => stores.chatStore.listChats(),
+	tidy: tidyIdleSession,
+});
 
 // Wake-pipeline wiring (contracts.ts "THE ASYNC PROTOCOL" §4): the pipeline
 // delivers its steers through THIS composition root (one event: the steer
@@ -201,6 +232,34 @@ setTurnRunner(async (chatId, input) => {
  *  teaching session counts the teacher's prompt in both of its phases. */
 function promptKindOf(kind: ChatRecord["kind"]): "practice" | "intake" | "teacher" {
 	return kind === "practice" ? "practice" : kind === "intake" ? "intake" : "teacher";
+}
+
+/** The background compaction deps for a waiting session — shared by the
+ *  settle kick and the idle tidy. The trigger is the effective threshold
+ *  (min(setting, window − reserve)), further capped by thresholdCap when
+ *  given (the idle threshold). null = no usable engine or the provider
+ *  refuses background calls. */
+export function backgroundCompactionDeps(chatId: string, thresholdCap?: number): CompactionDeps | null {
+	const fresh = effectiveSettings();
+	const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
+	if (!spec || !connectionBackgroundAllowed(spec.provider)) return null;
+	let kickEngine: PiEngine;
+	try { kickEngine = piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); } catch { return null; }
+	const kickModelId = `${kickEngine.model.provider}:${kickEngine.model.id}`;
+	const freshRecord = stores.chatStore.getChat(chatId);
+	if (!freshRecord) return null;
+	const threshold = effectiveThresholdTokens(fresh.compaction?.thresholdTokens, catalogContextLimits().get(kickModelId));
+	return {
+		chatStore: stores.chatStore,
+		engine: kickEngine,
+		canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider),
+		modelId: kickModelId,
+		kind: freshRecord.kind === "practice" ? "practice" : hasProbeDone(freshRecord.messages) ? "teach" : "probe",
+		includeReasoning: fresh.compaction.includeReasoning,
+		thresholdTokens: thresholdCap === undefined ? threshold : Math.min(threshold, thresholdCap),
+		systemPromptTokens: Math.ceil((composeInstructions(promptKindOf(freshRecord.kind)).length
+			+ (composeSessionContext(fresh.memory.enabled ? freshRecord.memorySnapshot?.text : undefined, projectContextOf(freshRecord))?.length ?? 0)) / 4),
+	};
 }
 
 function resolveEngine(role: ModelRole): PiEngine | undefined {
@@ -898,8 +957,9 @@ export async function handleChatInput(
 		// coalescing). Settlement still cannot beat the flow below: it needs
 		// a streamed response, which never happens inside the constructor.
 		// A teaching-assistant note that never reached the transcript (a
-		// restart, a refused wake) rejoins the queue and rides this run.
-		restoreAssistantRepairs(chatId);
+		// restart, a refused wake) rejoins the queue and rides this run; so
+		// do the notes waiting for the learner's next turn, when he started it.
+		restoreAssistantRepairs(chatId, freshSubmission || input.type === "next");
 		registerLiveAgent(chatId, constructed, input.type !== "steers" && input.type !== "continue",
 			input.type === "steers" ? new Set(appends.map((message) => message.id)) : undefined);
 		// Send now (2026-12-05): the learner sent one queued message ahead of
@@ -995,14 +1055,14 @@ export async function handleChatInput(
 					// Fresh per-turn read of the graph section's chunk budget
 					// (extraction-UX redesign, 2026-09-24): the trigger compares
 					// against it and the pipeline's batches share it.
-					triggerExtraction({ chatStore: stores.chatStore, graphStore: sessionGraph }, extractionFor(sessionProjectId), chatId, effective.graph.extractionChunkTokens);
+					void triggerExtraction({ chatStore: stores.chatStore, graphStore: sessionGraph }, extractionFor(sessionProjectId), chatId, effective.graph.extractionChunkTokens);
 				}
 				// THE MEMORY WORKER: teaching and practice sessions both feed the
 				// learner's memory; an intake writes it directly. Same dispatch
 				// gate as extraction (a turn that never reached a model taught
 				// nothing new).
 				if ((!requestCycle || requestCycle.dispatched) && record.kind !== "intake" && memoryAutoUpdateEnabled(effective.memory)) {
-					triggerMemoryUpdate(memoryWorker, chatId);
+					void triggerMemoryUpdate(memoryWorker, chatId);
 				}
 				// THE SESSION TITLE: once a turn that reached a model settles
 				// without an abort, the first message gives way to a model title.
@@ -1043,34 +1103,14 @@ export async function handleChatInput(
 				// tests (the extraction precedent — scripted chats are
 				// fixtures; the service itself is pinned directly).
 				if (process.env.NODE_ENV !== "test" && !pendingSideBudgetError && (!requestCycle || requestCycle.dispatched))
-					kickCompaction(() => {
-						const fresh = effectiveSettings();
-						const spec = resolveConversationSpec(stores.chatStore.getChat(chatId)?.settings, fresh.models.strong);
-						if (!spec || !connectionBackgroundAllowed(spec.provider)) return null;
-						let kickEngine: PiEngine;
-						try { kickEngine = piEngineForSpec(spec, true, undefined, retentionForSlot("strong")); } catch { return null; }
-						const kickModelId = `${kickEngine.model.provider}:${kickEngine.model.id}`;
-						const freshRecord = stores.chatStore.getChat(chatId);
-						if (!freshRecord) return null;
-						return {
-							chatStore: stores.chatStore,
-							engine: kickEngine,
-							canStart: () => !isTurnRunning(chatId) && connectionBackgroundAllowed(spec.provider),
-							modelId: kickModelId,
-							kind: freshRecord.kind === "practice" ? "practice" : hasProbeDone(freshRecord.messages) ? "teach" : "probe",
-							includeReasoning: fresh.compaction.includeReasoning,
-							thresholdTokens: effectiveThresholdTokens(
-								fresh.compaction?.thresholdTokens,
-								catalogContextLimits().get(kickModelId),
-							),
-							systemPromptTokens: Math.ceil((composeInstructions(promptKindOf(freshRecord.kind)).length
-								+ (composeSessionContext(fresh.memory.enabled ? freshRecord.memorySnapshot?.text : undefined, projectContextOf(freshRecord))?.length ?? 0)) / 4),
-						};
-					}, chatId);
+					kickCompaction(() => backgroundCompactionDeps(chatId), chatId);
 				// KEEP-WARM (feedback plan §3): the session now waits for the
 				// learner — keep its last request's cached prompt alive. After the
 				// settle kick, which marks a compaction in flight synchronously.
 				armKeepWarm(chatId);
+				// IDLE TIDY: if nothing happens for idleMinutes, flush extraction
+				// and memory and compact at the lower idle threshold.
+				armIdleTidy(chatId);
 			},
 		});
 		// The turn is now a live background object: register it so any view

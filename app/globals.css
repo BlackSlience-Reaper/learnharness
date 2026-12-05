@@ -30,50 +30,52 @@
 	outline: none;
 }
 
-/* Palette (owner's hexes): main #141414, raised #1C1C1C, edges #434343.
-   Mono chrome = JetBrains Mono; prose = Source Sans 3; titles = CMU Serif.
+/* Palette: Claude Dark (Claude UI wave, 2026-12-05). Chrome and prose =
+   Inter (app/claude-style.css); titles = Source Serif 4; code = JetBrains Mono.
    Dark is the default variant (:root) and the `.dark` class on <html>.
    THEMES (theme wave, 2026-11-04): the active theme's colors land as
    inline variables on <html> (app/layout.tsx first paint, then the
-   appearance provider), so these literals are the Default theme's —
+   appearance provider), so these literals are Claude Dark's —
    themeVars(DEFAULT_THEME) in src/core/themes.ts; tests/themes.test.ts
    pins the two equal. */
 :root,
 .dark {
 	color-scheme: dark;
 	--radius: 8px;
-	--background: #141414;
-	--foreground: #e6e6e6;
-	--card: #1c1c1c;
-	--card-foreground: #e6e6e6;
-	--popover: #1c1c1c;
-	--popover-foreground: #e6e6e6;
-	--primary: #e6e6e6;
-	--primary-foreground: #141414;
-	--secondary: #1c1c1c;
-	--secondary-foreground: #e6e6e6;
-	--muted: #1c1c1c;
-	--muted-foreground: #8d8d8d;
-	--accent: #2a2a2a;
-	--accent-foreground: #e6e6e6;
-	--destructive: #ef4444;
-	--border: #434343;
-	--input: #434343;
-	--ring: #8d8d8d;
+	--background: #262624;
+	--foreground: #faf9f5;
+	--card: #30302e;
+	--card-foreground: #faf9f5;
+	--popover: #30302e;
+	--popover-foreground: #faf9f5;
+	--primary: #faf9f5;
+	--primary-foreground: #262624;
+	--secondary: #30302e;
+	--secondary-foreground: #faf9f5;
+	--muted: #30302e;
+	--muted-foreground: #a6a39a;
+	--accent: #3e3e3c;
+	--accent-foreground: #faf9f5;
+	--destructive: #e07a6f;
+	--border: #3e3d39;
+	--input: #3e3d39;
+	--ring: #d97757;
 	/* The theme accent (rings, toggles, the selected theme card). The
 	   shadcn --accent above is the HOVER surface, not this. */
-	--lh-accent: #8d8d8d;
+	--lh-accent: #d97757;
 	/* The strong line ink: plan-map outlines, callout borders, the LH mark. */
-	--lh-line-strong: #e6e6e6;
+	--lh-line-strong: #faf9f5;
 	/* Emphasis inks default to the REGULAR TEXT COLOR (owner ruling,
 	   appearance wave 2026-09-26); themes give them their own colors. */
-	--lh-ink-strong: #e6e6e6;
-	--lh-ink-italic: #e6e6e6;
-	--lh-ink-code: #e6e6e6;
+	--lh-ink-strong: #ffffff;
+	--lh-ink-italic: #faf9f5;
+	--lh-ink-code: #e0876a;
 	/* Status inks (text-error, bg-success/15, border-warning/40, …). */
-	--lh-error: #ef4444;
-	--lh-success: #22c55e;
-	--lh-warning: #f59e0b;
+	--lh-error: #e07a6f;
+	--lh-success: #6fbf86;
+	--lh-warning: #e2b04a;
+	/* The teaching assistant's tip color (beside error and warning). */
+	--lh-info: #7aa7e0;
 	/* The sidebar's unread dot. Not a theme color: one blue per mode
 	   (.light below), so it reads as blue under every theme. */
 	--lh-unread: #3b82f6;
@@ -110,6 +112,7 @@
 .light {
 	color-scheme: light;
 	--lh-unread: #2563eb;
+	--lh-info: #3f72b8;
 	--lh-usage: #3b82f6;
 }
 
@@ -705,6 +708,17 @@ body {
 	}
 }
 
+/* Settings search (2026-12-05): the row a result opens to flashes once,
+   a background tint only — nothing moves. */
+@keyframes settings-flash {
+	0%, 35% { background-color: color-mix(in oklab, var(--color-accent) 100%, transparent); }
+	100% { background-color: transparent; }
+}
+.settings-flash {
+	border-radius: 6px;
+	animation: settings-flash 1.4s ease-out;
+}
+
 /* Graph chrome fade-in (empty-graph chrome wave, owner 2026-09-25): the
    search + settings controls appear ONCE, as the first nodes land —
    Import Notes always renders (the empty graph's entry point), the other
@@ -866,6 +880,70 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
 	.lh-card-enter {
+		animation: none;
+	}
+}
+
+/* Grading, right after the learner submits (owner, 2026-12-05): each ✓/✗
+   is drawn like a pen stroke (GlyphMark's mask), the option box takes its
+   color as the mark lands, then the verdict badge pops in. Delays come from
+   the card as custom properties; reduced motion shows the end state. */
+@keyframes lh-mark-draw {
+	from {
+		stroke-dashoffset: 1.05;
+	}
+	to {
+		stroke-dashoffset: 0;
+	}
+}
+
+.lh-mark-stroke {
+	fill: none;
+	stroke: #fff;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+	stroke-dasharray: 1 2;
+	animation: lh-mark-draw var(--lh-mark-duration, 380ms) cubic-bezier(0.5, 0, 0.3, 1) var(--lh-mark-delay, 0ms) both;
+}
+
+@keyframes lh-answer-tint {
+	from {
+		background-color: transparent;
+		border-color: var(--border);
+	}
+}
+
+.lh-answer-tint {
+	animation: lh-answer-tint 320ms ease-out var(--lh-tint-delay, 0ms) both;
+}
+
+@keyframes lh-badge-pop {
+	0% {
+		opacity: 0;
+		transform: scale(0.5);
+	}
+	60% {
+		opacity: 1;
+		transform: scale(1.12);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1);
+	}
+}
+
+.lh-badge-pop {
+	display: inline-block;
+	animation: lh-badge-pop 320ms cubic-bezier(0.3, 0.7, 0.4, 1) var(--lh-pop-delay, 0ms) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.lh-mark-stroke {
+		animation: none;
+		stroke-dashoffset: 0;
+	}
+	.lh-answer-tint,
+	.lh-badge-pop {
 		animation: none;
 	}
 }

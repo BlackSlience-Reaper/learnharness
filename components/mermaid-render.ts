@@ -17,8 +17,11 @@
  *   are ignored in favor of house tokens.
  * - TeX math compiles with `displayMode: false` (inline-compact; display-only
  *   AMS environments, `\tag`, and `\label` stay disabled) and `maxSize: [25, 300]`
- *   (caps `\rule` dimensions). Pele matches `/\$\$(.+?)\$\$/g`, so paired `$$`
- *   in plain labels (e.g. currency) is treated as TeX.
+ *   (caps `\rule` dimensions). Pele matches `/\$\$(.+?)\$\$/g`; single-dollar
+ *   `$...$` spans are promoted to `$$...$$` first (`promoteInlineMath`), so
+ *   paired `$` or `$$` in plain labels (e.g. currency) is treated as TeX.
+ *   Quoted labels with no `$` also get bare subscripts (`P_V`, `U_{BE}`)
+ *   promoted (`promoteBareSubscripts`).
  * - TeX math renders inside SVG `<foreignObject>` using OS OpenType MATH fonts
  *   (not portable to standalone SVG rasterizers such as resvg).
  * - SSR and the initial pre-mount pass (`fontFamily === undefined`) use a fixed
@@ -130,6 +133,35 @@ export function resolvedChartFont(el?: Element | null): string | undefined {
 	return family;
 }
 
+/** Pele only compiles `$$...$$` label spans, but the teacher writes inline
+ *  math as `$...$` everywhere else (prompts/shared/40-formatting.md), so a
+ *  single-dollar span on one line is promoted to `$$...$$`. Existing `$$`
+ *  pairs and escaped `\$` are left alone. */
+const LABEL_MATH_RE = /\$\$[^\n]*?\$\$|(?<!\\)\$([^$\n]+?)(?<!\\)\$/g;
+
+export function promoteInlineMath(chart: string): string {
+	return promoteBareSubscripts(chart).replace(LABEL_MATH_RE, (match, inner: string | undefined) =>
+		inner === undefined ? match : "$$" + inner + "$$",
+	);
+}
+
+/** A quoted label on one line (node `["..."]` or edge `-- "..." -->`). */
+const QUOTED_LABEL_RE = /"([^"\n]*)"/g;
+/** One letter (optionally primed), then a subscript: `P_V`, `P_om`, `U_{BE}`.
+ *  A multi-letter base (`file_name`) is a word, never matched. */
+const BARE_SUBSCRIPT_RE = /(?<![A-Za-z0-9_\\])([A-Za-z]'?)_(\{[^{}\s]+\}|[A-Za-z0-9]+)(?![A-Za-z0-9_{])/g;
+
+/** The teacher is told to write label math in `$...$` but sometimes writes
+ *  `P_V = P_o + P_T` bare. Inside quoted labels that hold no `$` at all, each
+ *  single-letter subscript token becomes its own `$$...$$` span (`P_om` →
+ *  `$$P_{om}$$`). Node ids sit outside quotes and are never touched. */
+export function promoteBareSubscripts(chart: string): string {
+	return chart.replace(QUOTED_LABEL_RE, (label, text: string) =>
+		text.includes("$") ? label : `"${text.replace(BARE_SUBSCRIPT_RE, (_m, base: string, sub: string) =>
+			`$$${base}_${sub.startsWith("{") ? sub : sub.length > 1 ? `{${sub}}` : sub}$$`)}"`,
+	);
+}
+
 /** Synchronously render one Mermaid-syntax chart source to an SVG string. */
 export function renderMermaid(chart: string, fontFamily?: string, idPrefix?: string): DiagramRenderResult {
 	let probe: HTMLDivElement | null = null;
@@ -161,7 +193,7 @@ export function renderMermaid(chart: string, fontFamily?: string, idPrefix?: str
 		const options = fontFamily
 			? { ...PELE_RENDER_OPTIONS, fontFamily, math, ...(safePrefix ? { idPrefix: safePrefix } : {}) }
 			: { ...PELE_RENDER_OPTIONS, measurer: SSR_MEASURER, math, ...(safePrefix ? { idPrefix: safePrefix } : {}) };
-		const { svg } = render(chart, options);
+		const { svg } = render(promoteInlineMath(chart), options);
 		return { svg, error: null };
 	} catch (error) {
 		return { svg: null, error: error instanceof Error ? error.message : String(error) };

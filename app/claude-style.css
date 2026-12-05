@@ -1,10 +1,13 @@
 /*
- * THE CLAUDE INTERFACE STYLE (Settings → Appearance → Interface style).
+ * THE CLAUDE INTERFACE LAYER — the app's only interface style since the
+ * Claude UI wave (2026-12-05), after the Claude desktop app and the Claude
+ * DESIGN.md (awesome-design-md): Inter chrome, regular-weight serif titles,
+ * surfaces separated by a tone step rather than lines or shadows, clay
+ * only on primary actions, 8px controls and 12px floating cards.
  *
- * Every rule here is scoped under html.lh-style-claude, which app/layout.tsx
- * server-renders from appearance.uiStyle and the appearance provider toggles
- * live. Classic (no class) is untouched. Colors stay the theme's: this layer
- * only changes type, letter case, shapes and shadows.
+ * Every rule is scoped under html.lh-style-claude, which app/layout.tsx
+ * always renders. Colors stay the theme's (core/themes.ts); this layer
+ * sets type, letter case, shapes, and the few derived surface tokens.
  *
  * Unlayered CSS: it beats Tailwind's utility layer without !important.
  */
@@ -13,27 +16,33 @@ html.lh-style-claude {
 	/* Inter (bundled, app/layout.tsx) with Chinese in Noto Sans SC, then the
 	   platform's own CJK sans. */
 	--lh-claude-sans: var(--font-inter), "Noto Sans SC", "Microsoft YaHei", "PingFang SC", ui-sans-serif, system-ui, sans-serif;
-	/* Page titles: CMU Serif for Latin, Noto Serif SC for Chinese (instead of
-	   the SimSun fallback). */
-	--lh-claude-serif: "lh-cmu", "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
-	/* Reading text is Inter in this style (the Reading font row grays out);
-	   the provider skips its inline --font-prose/--font-title here. */
+	/* Titles: Source Serif 4 Regular (bundled, close to Claude's Copernicus)
+	   for Latin, Noto Serif SC for Chinese (instead of the SimSun fallback). */
+	--lh-claude-serif: var(--font-source-serif), "Noto Serif SC", "Source Han Serif SC", "Songti SC", serif;
+	/* Reading text is Inter; the provider sets no inline font variables. */
 	--font-prose: var(--lh-claude-sans);
 	--font-title: var(--lh-claude-serif);
 	--lh-claude-edge: color-mix(in oklab, var(--border) 70%, transparent);
-}
-
-html.lh-style-claude.light {
-	--lh-claude-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 4px 20px rgb(0 0 0 / 0.05);
-	--lh-claude-shadow-lg: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 32px rgb(0 0 0 / 0.08);
+	/* The composer's 1px edge (components carry bg-(--lh-composer) and
+	   border-(--lh-composer-edge)). */
+	--lh-composer-edge: var(--lh-claude-edge);
+	/* Text on the clay accent: white in both modes, as in Claude. */
 	--lh-claude-on-accent: #ffffff;
 }
 
+/* The sidebar sits one tone off the page (it carries bg-(--lh-sidebar)):
+   a touch deeper cream on light, a darker charcoal on dark. The composer
+   lifts one tone the other way: white on cream, the surface on charcoal. */
+html.lh-style-claude.light {
+	--lh-sidebar: color-mix(in oklab, var(--background) 96%, var(--foreground));
+	--lh-composer: #ffffff;
+	--lh-claude-shadow-lg: 0 2px 4px rgb(0 0 0 / 0.04), 0 12px 32px rgb(0 0 0 / 0.08);
+}
+
 html.lh-style-claude.dark {
-	--lh-claude-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 4px 20px rgb(0 0 0 / 0.25);
+	--lh-sidebar: color-mix(in oklab, var(--background) 82%, black);
+	--lh-composer: var(--card);
 	--lh-claude-shadow-lg: 0 2px 4px rgb(0 0 0 / 0.3), 0 12px 32px rgb(0 0 0 / 0.4);
-	/* Dark themes carry light accents: dark ink reads on them. */
-	--lh-claude-on-accent: var(--background);
 }
 
 /* ── Type ─────────────────────────────────────────────────────────────── */
@@ -77,9 +86,10 @@ html.lh-style-claude body {
 	--muted-foreground: color-mix(in oklab, var(--lh-muted-raw) 70%, var(--foreground) 30%);
 }
 
-/* CMU only ships 700; Noto Serif SC at 700 instead of its Black cut. */
+/* Claude's display voice: a regular-weight serif, slightly tight. */
 html.lh-style-claude .font-title {
-	font-weight: 700;
+	font-weight: 400;
+	letter-spacing: -0.01em;
 }
 
 /* Sentence case: labels are written that way in source and were uppercased
@@ -122,16 +132,10 @@ html.lh-style-claude button[data-session-id].bg-accent\/60:not(:hover)::before {
 
 /* ── Cards and shadows ────────────────────────────────────────────────── */
 
-/* The dock shell (composer / question / practice card). */
-html.lh-style-claude [data-attachment-composer] {
-	border-radius: 1.25rem;
-	border-color: var(--lh-claude-edge);
-	box-shadow: var(--lh-claude-shadow);
-}
-
-/* Floating surfaces: menus, popovers, dialogs. */
+/* Floating surfaces — menus, popovers, dialogs — are the only things
+   with a shadow: they really float. */
 html.lh-style-claude .bg-card.shadow-xl {
-	border-radius: 1rem;
+	border-radius: 0.75rem;
 	border-color: var(--lh-claude-edge);
 	box-shadow: var(--lh-claude-shadow-lg);
 }
@@ -141,12 +145,12 @@ html.lh-style-claude .bg-card.shadow-xl {
 html.lh-style-claude [data-lh-primary] {
 	background-color: var(--lh-accent);
 	color: var(--lh-claude-on-accent);
-	border-radius: 0.625rem;
+	border-radius: 0.5rem;
 }
 
-/* The composer's send button sits concentric with the 20px shell (−6px). */
-html.lh-style-claude [data-lh-primary][aria-label="Send"] {
-	border-radius: 0.875rem;
+/* The composers' send buttons: a rounded square inside the 20px shell. */
+html.lh-style-claude [data-lh-primary]:is([aria-label="Send"], [aria-label="Start session"]) {
+	border-radius: 0.625rem;
 }
 
 html.lh-style-claude [data-lh-primary]:hover:not(:disabled) {

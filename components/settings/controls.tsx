@@ -12,24 +12,37 @@
 import { useLayoutEffect, useRef, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 
-/** A section block: pronounced mono heading + content. */
+/** A section block (Claude-style redesign, 2026-12-05): a quiet sans
+ *  title, then content. `onBack` turns the title into a sub-page header
+ *  with a back arrow to its parent (Providers › API keys). */
 export function SettingsSection({
 	title,
 	hint,
 	children,
 	testid,
+	onBack,
+	backLabel,
 }: {
 	title: string;
 	/** One quiet line under the header — only where it earns its place. */
 	hint?: string;
 	children: React.ReactNode;
 	testid?: string;
+	onBack?: () => void;
+	/** The parent page's name, read by screen readers on the back arrow. */
+	backLabel?: string;
 }) {
 	return (
-		<section data-testid={testid} className="px-6 py-5">
-			<h2 className="text-sm uppercase tracking-widest text-foreground">{title}</h2>
-			{hint && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
-			<div className="mt-4 flex flex-col gap-3">{children}</div>
+		<section data-testid={testid} className="px-8 pt-6 pb-8">
+			<div className="flex items-center gap-1.5">
+				{onBack && <button type="button" onClick={onBack} aria-label={`Back to ${backLabel ?? "previous page"}`} data-testid="settings-back"
+					className="-ml-1.5 flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+					<svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5" /></svg>
+				</button>}
+				<h2 className="font-prose text-base font-semibold text-foreground">{title}</h2>
+			</div>
+			{hint && <p className="mt-1 font-prose text-[13px] text-muted-foreground">{hint}</p>}
+			<div className="mt-5 flex flex-col gap-3">{children}</div>
 		</section>
 	);
 }
@@ -46,8 +59,8 @@ export function SettingsGroup({
 	testid?: string;
 }) {
 	return (
-		<div data-testid={testid} className="mt-5 border-t border-border/60 pt-4 first:mt-0 first:border-t-0 first:pt-0">
-			<p className="mb-2 text-xs uppercase tracking-widest text-muted-foreground">{label}</p>
+		<div data-testid={testid} className="mt-6 border-t border-border/60 pt-5 font-prose first:mt-0 first:border-t-0 first:pt-0">
+			<p className="mb-2 text-[13px] font-medium text-muted-foreground">{label}</p>
 			<div className="flex flex-col gap-2">{children}</div>
 		</div>
 	);
@@ -71,10 +84,10 @@ export function SettingsRow({
 	dimmed?: boolean;
 }) {
 	return (
-		<div data-testid={testid} className={cn("flex items-center justify-between gap-4 py-1", dimmed && "opacity-40")}>
+		<div data-testid={testid} data-setting-row="" className={cn("flex items-center justify-between gap-4 py-1.5", dimmed && "opacity-40")}>
 			<span className="min-w-0">
-				<span className="block font-prose text-(length:--lh-prose-size)">{label}</span>
-				{hint && <span className="block text-xs text-muted-foreground/70">{hint}</span>}
+				<span className="block font-prose text-sm text-foreground">{label}</span>
+				{hint && <span className="mt-0.5 block font-prose text-[13px] leading-snug text-muted-foreground">{hint}</span>}
 			</span>
 			{children}
 		</div>

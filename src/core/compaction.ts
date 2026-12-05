@@ -271,6 +271,11 @@ export interface CompactionDetails {
 	/** The estimated context tokens that triggered this compaction
 	 * (provenance for the divider's tooltip/dialog). */
 	tokensBefore: number;
+	/** The estimated context tokens of the next request once this marker
+	 * applies (summary + kept tail + system prompt). Shown with "~" in the
+	 * stats bar until a completed reply gives a real reading. Absent on
+	 * markers written before it existed. */
+	tokensAfter?: number;
 	/** provider:id of the model that wrote the summary (the session's
 	 * own model — owner ruling; provenance, never a routing input). */
 	model?: string;

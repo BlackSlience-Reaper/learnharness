@@ -6,6 +6,7 @@
   --rich-code-blocks-black: var(--foreground, currentColor);
   --rich-code-blocks-carbon: var(--foreground, currentColor);
   --rich-code-blocks-hydrogen: var(--foreground, currentColor);
+  --rich-code-blocks-white: var(--background, #ffffff);
   min-width: 0;
   max-width: 100%;
 }

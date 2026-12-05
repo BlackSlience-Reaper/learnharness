@@ -73,7 +73,7 @@ export * from "./cache-expiry.ts";
 export * from "./context-usage.ts";
 export type { ChatGPTStatus, ChatGPTControlBridge } from "./contracts/chatgpt.ts";
 export { NATIVE_SUBSCRIPTIONS } from "./contracts/subscriptions.ts";
-export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt } from "./contracts/subscriptions.ts";
+export type { NativeSubscriptionProviderId, NativeSubscriptionLogicalId, NativeSubscriptionStatus, NativeSubscriptionSnapshot, NativeSubscriptionScope, NativeSubscriptionControlBridge, SubscriptionInteraction, SubscriptionPrompt, SubscriptionUsageProviderId, SubscriptionUsageWindow, SubscriptionUsageReading } from "./contracts/subscriptions.ts";
 export * from "./cost-summary.ts";
 export { CLAUDE_CODE_PROVIDER, CLAUDE_CODE_ROUTED_PROVIDER, CLAUDE_CODE_MINIMUM_VERSION, claudeCodeFastMode, canonicalModelRef, type ClaudeCodeStatus, type ClaudeCodeAuthMethod, type ClaudeCodeAuthStatus, type ClaudeCodeAuthOperation, type ClaudeCodeUsage, type ClaudeCodeUsageWindow } from "./contracts/claude-code.ts";
 export { ANTHROPIC_FAST_MODE_MODELS, anthropicFastMode, fastModeSupported } from "./fast-mode.ts";

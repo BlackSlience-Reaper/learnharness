@@ -1,5 +1,7 @@
 "use client";
 
+import { useId, type CSSProperties } from "react";
+
 /**
  * GYpH-true ✓/✗ marks (owner's "old LaTeX style" round 6) — the real
  * Computer-Modern-adjacent hand-drawn shapes extracted as vector outlines
@@ -35,8 +37,32 @@ const GLYPHS: Record<MarkKind, { d: string; x: number; y: number; w: number; h: 
 	},
 };
 
-export function GlyphMark({ kind, className }: { kind: MarkKind; className?: string }) {
+/**
+ * The pen's path over each glyph, in the same font units (y up): a wide
+ * round stroke along the centerline, used as a mask that reveals the filled
+ * outline as it is drawn (owner, 2026-12-05). The ✓ is one stroke, short
+ * arm then long; the ✗ is two, top-left down first, then top-right down.
+ */
+const PEN: Record<MarkKind, { d: string; width: number; ms: number }[]> = {
+	check: [{ d: "M190 520 L330 50 Q800 760 1460 1430", width: 380, ms: 380 }],
+	x: [
+		{ d: "M390 1250 L920 170", width: 400, ms: 210 },
+		{ d: "M1090 1300 L90 -90", width: 400, ms: 230 },
+	],
+};
+const PEN_GAP_MS = 60;
+
+/** How long a mark takes to draw, for whatever should follow it. */
+export function markDrawMs(kind: MarkKind): number {
+	return PEN[kind].reduce((sum, stroke) => sum + stroke.ms, 0) + PEN_GAP_MS * (PEN[kind].length - 1);
+}
+
+/** `drawDelayMs`: draw the mark like a pen after this delay, instead of
+ *  showing it at once. Reduced motion shows it at once (globals.css). */
+export function GlyphMark({ kind, className, drawDelayMs }: { kind: MarkKind; className?: string; drawDelayMs?: number }) {
 	const g = GLYPHS[kind];
+	const maskId = `lh-mark-${useId().replace(/[^a-zA-Z0-9_-]/g, "")}`;
+	let start = drawDelayMs ?? 0;
 	return (
 		<svg
 			aria-hidden
@@ -44,7 +70,20 @@ export function GlyphMark({ kind, className }: { kind: MarkKind; className?: str
 			viewBox={`${g.x} ${g.y} ${g.w} ${g.h}`}
 			fill="currentColor"
 		>
-			<path d={g.d} transform="scale(1,-1)" />
+			{drawDelayMs !== undefined && (
+				<mask id={maskId} maskUnits="userSpaceOnUse" x={g.x - 400} y={g.y - 400} width={g.w + 800} height={g.h + 800}>
+					{PEN[kind].map((stroke, index) => {
+						const style = { "--lh-mark-delay": `${start}ms`, "--lh-mark-duration": `${stroke.ms}ms` } as CSSProperties;
+						start += stroke.ms + PEN_GAP_MS;
+						return <path key={index} className="lh-mark-stroke" d={stroke.d} pathLength={1} strokeWidth={stroke.width} transform="scale(1,-1)" style={style} />;
+					})}
+				</mask>
+			)}
+			{/* The mask sits on an untransformed group, so it and the pen strokes
+			    share the viewBox's space (y down) and flip the same way. */}
+			<g mask={drawDelayMs !== undefined ? `url(#${maskId})` : undefined}>
+				<path d={g.d} transform="scale(1,-1)" />
+			</g>
 		</svg>
 	);
 }

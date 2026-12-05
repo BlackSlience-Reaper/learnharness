@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Inter, JetBrains_Mono, Source_Sans_3 } from "next/font/google";
+import { Inter, JetBrains_Mono, Source_Sans_3, Source_Serif_4 } from "next/font/google";
 import { connection } from "next/server";
 import "katex/dist/katex.min.css";
 import "./globals.css";
@@ -13,15 +13,18 @@ import { PluginsProvider } from "@/components/plugins";
 import { ProjectProvider } from "@/components/project-context";
 import { listProjects, readThemeBoot } from "@/src/server";
 
-// Chrome = JetBrains Mono, teaching prose = Source Sans 3, titles = CMU
-// Serif (the bundled lh-cmu @font-face in globals.css — no CDN).
+// Code = JetBrains Mono; Source Sans 3 stays the base stylesheet's
+// loading face. The Claude layer (app/claude-style.css) sets the rest:
+// Inter for chrome, reading text and the sidebar; Source Serif 4 (400,
+// close to Claude's Copernicus) for titles. next/font self-hosts all of
+// them at build time — no CDN at runtime.
 const ui = JetBrains_Mono({ subsets: ["latin"], variable: "--font-jetbrains" });
 const prose = Source_Sans_3({ subsets: ["latin"], variable: "--font-sans3" });
-// Claude style's sans (app/claude-style.css): chrome, reading text and the sidebar.
 const claudeSans = Inter({ subsets: ["latin"], variable: "--font-inter" });
+const claudeSerif = Source_Serif_4({ subsets: ["latin"], weight: ["400"], variable: "--font-source-serif" });
 
 export const metadata: Metadata = {
-	title: "Learning Harness",
+	title: "Lumen Study",
 	description: "A teacher agent with a memory — sessions, quizzes, and a knowledge graph of what you know.",
 };
 
@@ -38,7 +41,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 	return (
 		<html
 			lang="en"
-			className={`${theme.mode}${appearance?.uiStyle === "claude" ? " lh-style-claude" : ""} ${ui.variable} ${prose.variable} ${claudeSans.variable}`}
+			className={`${theme.mode} lh-style-claude ${ui.variable} ${prose.variable} ${claudeSans.variable} ${claudeSerif.variable}`}
 			style={vars as React.CSSProperties}
 			suppressHydrationWarning
 		>

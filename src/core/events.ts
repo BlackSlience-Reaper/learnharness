@@ -30,6 +30,8 @@ export interface ServerEvents {
 	"sources-changed": Record<string, never>;
 	/** Web subscription state changed. No account or credential data on the bus. */
 	"subscriptions-changed": Record<string, never>;
+	/** A ChatGPT/Grok response saved a new plan-usage reading (Settings meters only). */
+	"subscription-usage-changed": Record<string, never>;
 	/** A chat's record changed WITHOUT a turn (the silent dismissal write).
 	 *  Same notify-then-fetch contract as the turn events: open views of
 	 *  the chat refetch and adopt the durable record. */
@@ -77,6 +79,7 @@ export const SERVER_EVENT_TYPES = [
 	"chat-title-changed",
 	"sources-changed",
 	"subscriptions-changed",
+	"subscription-usage-changed",
 	"record-changed",
 	"compaction-changed",
 	"side-chats-changed",

@@ -5,8 +5,8 @@
  * Appearance controls resolve against the factory in the provider; writes
  * PUT the whole appearance section and hand the delta back so the CSS
  * variables move IMMEDIATELY (the section's whole point — it must DO
- * something). Theme wave (2026-11-04): the theme grid (./theme-cards.tsx)
- * sits on top and sets every color; the "Colors" block below holds one
+ * something). Theme wave (2026-11-04; two Claude themes since 2026-12-05): the
+ * theme cards (./theme-cards.tsx) sit on top and sets every color; the "Colors" block below holds one
  * hex override per theme color (empty = the theme's), kept across theme
  * switches; "Typography" holds the type knobs. Hex inputs commit on
  * blur/Enter.
@@ -14,16 +14,6 @@
  * Graph graying (owner, 2026-09-20) follows the graph viewer's render-panel
  * convention: the whole row dims when a parent is off (stored values
  * persist but resolve inert — the switch shows stored, the dim effective).
- *
- * Reading font (appearance wave, 2026-09-26, owner ruling): a searchable
- * dropdown of the user's INSTALLED fonts (FontMenuList over model-menu's
- * machine) fed by window.queryLocalFonts() in the desktop shell — the
- * enumeration is click-bound (the API requires user activation), deduped
- * to unique families, the factory family excluded (the DEFAULT row is
- * it). In a plain dev browser the API is absent → a small curated list
- * + a footer that says exactly that — never a fabricated system list.
- * The custom-family input inside the menu is the manual escape path.
- * Empty/unset keeps meaning Source Sans 3.
  *
  * Overrides live in two homes by design: `background` and
  * `mdRendering.boldColor/italicColor` keep their pre-theme keys (existing
@@ -46,18 +36,9 @@ import {
 	type GraphSettings,
 	type ThemeColorKey,
 } from "@/src/core";
-import { MenuShell } from "@/components/menu-shell";
-import { useInteractionLayers } from "@/components/interaction-layers";
-import { Hint } from "@/components/ui/hint";
-import { BUNDLED_READING_FONTS, useAppearance } from "./appearance.tsx";
-import { FontMenuList } from "./model-menu";
+import { useAppearance } from "./appearance.tsx";
 import { ThemeCards } from "./theme-cards.tsx";
-import { CommitInput, SettingsMenuTrigger, SettingsRow, SettingsSegmentedControl, Toggle } from "./controls.tsx";
-
-const UI_STYLE_OPTIONS = [
-	{ value: "classic", label: "Classic" },
-	{ value: "claude", label: "Claude" },
-] as const;
+import { CommitInput, SettingsRow, Toggle } from "./controls.tsx";
 
 /** The slider position past the last width step: Full (no cap). */
 const TRANSCRIPT_FULL_POSITION = TRANSCRIPT_WIDTH_MAX_REM + TRANSCRIPT_WIDTH_STEP_REM;
@@ -109,52 +90,6 @@ function TranscriptWidthSlider({ value, onCommit }: { value: number | null; onCo
 			<span data-testid="transcript-width-value" className="w-12 text-right text-[11px] tabular-nums text-muted-foreground">{transcriptWidthLabel(draftRem)}</span>
 		</span>
 	);
-}
-
-/** The factory reading family — the DEFAULT row's identity (unset =
- *  this). Exported for tests. */
-export const DEFAULT_READING_FONT = "Source Sans 3";
-
-/** The dev-browser fallback list (queryLocalFonts is absent there):
- *  the app's own knowns plus a handful of ubiquitous macOS families,
- *  honestly LABELED as common — never presented as the system's real
- *  list. The factory family is absent: the DEFAULT row is it. Exported
- *  for tests. */
-export const CURATED_FALLBACK_FONTS: readonly string[] = [
-	"Arial",
-	"CMU Serif",
-	"Courier New",
-	"Georgia",
-	"Helvetica",
-	"Helvetica Neue",
-	"JetBrains Mono",
-	"Menlo",
-	"Times New Roman",
-	"Trebuchet MS",
-	"Verdana",
-];
-
-/** window.queryLocalFonts' shape as this section consumes it (family is
- *  the only field used; the API returns one FontData per FACE — the
- *  caller dedupes). */
-type LocalFontsApi = () => Promise<Array<{ family: string }>>;
-
-/** The Local Font Access seam — read lazily (SSR has no window, and
- *  render-time access would evaluate the API on the server). */
-function localFontsApi(): LocalFontsApi | null {
-	if (typeof window === "undefined") return null;
-	return (window as unknown as { queryLocalFonts?: LocalFontsApi }).queryLocalFonts ?? null;
-}
-
-/** Compose the reading-font pick: null (or blank) = the factory
- *  Source Sans 3; otherwise the family verbatim (trimmed — the
- *  sanitizer trims again server-side). Pure — exported for tests. */
-export function composeFontFamily(
-	appearance: AppearanceSettings | undefined,
-	family: string | null,
-): AppearanceSettings {
-	const value = family?.trim() ?? "";
-	return { ...appearance, fontFamily: value === "" ? null : value };
 }
 
 /** The Colors grid's labels and the one hint that explains a key. */
@@ -260,109 +195,18 @@ export function AppearanceSection({
 	/** PUT the whole appearance section; the page re-applies on success. */
 	onSectionChange: (next: AppearanceSettings) => boolean | Promise<boolean>;
 }) {
-	const { appearance: resolved, activeTheme, colors, themes, refreshThemes } = useAppearance();
+	const { appearance: resolved, activeTheme, colors, themes } = useAppearance();
 	const md = appearance?.mdRendering;
-	// Claude style owns the reading and title fonts: their rows gray out.
-	const claudeStyle = resolved.uiStyle === "claude";
-
-	// The font dropdown's open state + its enumeration cache. undefined =
-	// not enumerated yet (desktop: click-bound queryLocalFonts pending);
-	// null = enumeration UNAVAILABLE (the API is absent in a plain
-	// browser, rejected, or resolved EMPTY — Electron 44's local-fonts
-	// grant passes and the enumeration still yields zero fonts,
-	// reproduced 2026-09-26) → the curated fallback; a list = the deduped
-	// families. enumEmpty distinguishes WHY it fell back, for the footer.
-	const [fontMenuOpen, setFontMenuOpen] = useState(false);
-	const [localFonts, setLocalFonts] = useState<string[] | null | undefined>(undefined);
-	const [enumEmpty, setEnumEmpty] = useState(false);
-	const menuAnchorRef = useRef<HTMLSpanElement>(null);
-	const interactions = useInteractionLayers();
-
-	// The enumeration runs INSIDE the trigger click — queryLocalFonts
-	// requires user activation, so it cannot be a mount effect. First
-	// open only: the families are cached for the section's life (font
-	// installs mid-dialog are not a case); ANY unavailable enumeration
-	// (absent / rejected / empty) falls back to the curated list rather
-	// than an empty picker.
-	const openFontMenu = () => {
-		setFontMenuOpen((open) => {
-			if (!open && localFonts === undefined) {
-				const api = localFontsApi();
-				if (api === null) {
-					setLocalFonts(null);
-					setEnumEmpty(false);
-				} else {
-					void api()
-						.then((fonts) => {
-							const installed = fonts.map((f) => f.family);
-							// The bundled families join the installed ones (they
-							// render whether or not the OS has them), but only
-							// when the OS list was actually read.
-							const families = [...new Set(installed.length ? [...installed, ...Object.keys(BUNDLED_READING_FONTS)] : [])]
-								.filter((f) => f !== DEFAULT_READING_FONT)
-								.sort((a, b) => a.localeCompare(b));
-							if (families.length === 0) {
-								// Resolved-but-empty: not a failure the catch sees —
-								// an honest unavailable (this Electron 44 build
-								// enumerates nothing even granted).
-								setLocalFonts(null);
-								setEnumEmpty(true);
-							} else {
-								setLocalFonts(families);
-							}
-						})
-						.catch(() => {
-							setLocalFonts(null);
-							setEnumEmpty(false);
-						});
-				}
-			}
-			return !open;
-		});
-	};
-
-	const pickFont = (family: string | null) => {
-		setFontMenuOpen(false);
-		onSectionChange(composeFontFamily(appearance, family));
-	};
-
-	// The dropdown contract (agent-section's, mirrored): any click
-	// outside the open menu — or an Esc — closes it. Esc is CLAIMED with
-	// stopPropagation so the settings dialog behind does NOT also close.
-	useEffect(() => {
-		if (!fontMenuOpen) return;
-		const onPointerDown = (e: PointerEvent) => {
-			if (!interactions.isElementEligible(document.querySelector<HTMLElement>('[data-testid="font-menu"]'))) return;
-			const target = e.target as Node;
-			if (menuAnchorRef.current?.contains(target)) return;
-			if (target instanceof Element && target.closest("[data-lh-menu]")) return;
-			if (target instanceof Element && target.closest('[role="dialog"]')) {
-				setFontMenuOpen(false);
-			}
-			// else: outside the dialog — the dialog's own close handles it.
-		};
-		document.addEventListener("pointerdown", onPointerDown);
-		return () => document.removeEventListener("pointerdown", onPointerDown);
-	}, [fontMenuOpen, interactions]);
-
 	return (
 		<>
 			<ThemeCards
 				themes={themes}
 				active={activeTheme}
-				appearance={appearance}
 				onSelect={(id) => onSectionChange({ ...appearance, theme: id })}
-				onImported={() => void refreshThemes()}
-				onRemoved={(removed) => {
-					void refreshThemes();
-					// The server already fell back to Default; the write keeps the
-					// dialog's record mirror and the live vars in step with it.
-					if (removed.id === activeTheme.id) onSectionChange({ ...appearance, theme: "default" });
-				}}
 			/>
 			<div data-testid="group-colors" className="mt-5 flex flex-col gap-2">
 				<div className="flex items-end justify-between gap-4">
-					<p className="text-xs uppercase tracking-widest text-muted-foreground">
+					<p className="text-[13px] font-medium text-muted-foreground">
 						Colors{" "}
 						<span className="normal-case tracking-normal text-muted-foreground/70">
 							· overrides on top of the theme, kept when you switch
@@ -390,79 +234,7 @@ export function AppearanceSection({
 					))}
 				</div>
 			</div>
-			<p className="mt-5 mb-2 text-xs uppercase tracking-widest text-muted-foreground">Typography</p>
-			<SettingsRow
-				label="Interface style"
-				hint={claudeStyle ? "Sans-serif chrome, sentence case, rounded cards" : "Monospace chrome, uppercase labels"}
-				testid="row-ui-style"
-			>
-				<SettingsSegmentedControl
-					label="Interface style"
-					options={UI_STYLE_OPTIONS}
-					value={resolved.uiStyle}
-					testidPrefix="ui-style"
-					onChange={(uiStyle) => onSectionChange({ ...appearance, uiStyle })}
-				/>
-			</SettingsRow>
-			<SettingsRow
-				label="Reading font"
-				hint={claudeStyle ? "Set by the Claude interface style" : `Empty = ${DEFAULT_READING_FONT}`}
-				testid="row-font"
-				dimmed={claudeStyle}
-			>
-				<span ref={fontMenuOpen ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
-					{/* The shared Agent/Appearance collapsed-menu trigger.
-					    The tooltip rides the CLOSED button ONLY
-					    (owner ruling 2026-09-26: never while
-					    the dropdown is out — it popped over the open
-					    menu when the wrap covered the whole anchor
-					    span). */}
-					{(() => {
-						const triggerButton = (
-							<SettingsMenuTrigger
-								value={appearance?.fontFamily || DEFAULT_READING_FONT}
-								aria-label="Reading font"
-								aria-expanded={fontMenuOpen}
-								data-testid="font-trigger"
-								disabled={claudeStyle}
-								onClick={openFontMenu}
-								className="min-w-20"
-							/>
-						);
-						return fontMenuOpen ? (
-							triggerButton
-						) : (
-							<Hint label="Choose from your installed fonts" side="left">
-								{triggerButton}
-							</Hint>
-						);
-					})()}
-					{fontMenuOpen && (
-						<MenuShell
-							preferredSide="down"
-							anchorTestid="font-trigger"
-							testid="font-menu"
-							onClose={() => { setFontMenuOpen(false); return "closed"; }}
-							menuClass="flex w-[18rem] flex-col gap-0.5 select-none rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
-						>
-							<FontMenuList
-								families={localFonts === undefined ? undefined : (localFonts ?? [...CURATED_FALLBACK_FONTS])}
-								effectiveFamily={appearance?.fontFamily ?? null}
-								onPick={pickFont}
-								footer={
-									localFonts === undefined
-										? undefined
-										: localFonts === null
-											? enumEmpty
-												? "Common families — installed fonts could not be read"
-												: "Common families — your installed list needs the desktop app"
-											: "Your installed fonts"
-								}
-							/>
-						</MenuShell>
-					)}
-				</span>
-			</SettingsRow>
+			<p className="mt-5 mb-2 text-[13px] font-medium text-muted-foreground">Typography</p>
 			<SettingsRow label="Reading font size" hint={`${resolved.proseFontSize}px`} testid="row-prose-size">
 				<CommitInput
 					type="number"
@@ -488,19 +260,6 @@ export function AppearanceSection({
 					checked={resolved.codeLigatures}
 					label="Code ligatures"
 					onChange={(on) => onSectionChange({ ...appearance, codeLigatures: on })}
-				/>
-			</SettingsRow>
-			<SettingsRow
-				label="Session names in serif"
-				hint={claudeStyle ? "Set by the Claude interface style" : undefined}
-				testid="row-session-serif"
-				dimmed={claudeStyle}
-			>
-				<Toggle
-					checked={appearance?.sessionNameSerif ?? true}
-					disabled={claudeStyle}
-					label="session names serif"
-					onChange={(on) => onSectionChange({ ...appearance, sessionNameSerif: on })}
 				/>
 			</SettingsRow>
 			<SettingsRow label="Compact session list" testid="row-compact-session-list">
@@ -554,7 +313,7 @@ export function StartExpandedSwitches({ onToggle }: { onToggle: (kind: Disclosur
 	const { appearance } = useAppearance();
 	return (
 		<>
-			<p className="mt-5 mb-2 text-xs uppercase tracking-widest text-muted-foreground">Start expanded</p>
+			<p className="mt-5 mb-2 text-[13px] font-medium text-muted-foreground">Start expanded</p>
 			{DISCLOSURE_KINDS.map((kind) => (
 				<SettingsRow key={kind} label={DISCLOSURES[kind].label} testid={`row-expand-${kind}`}>
 					<Toggle

@@ -112,14 +112,14 @@ export function triggerExtraction(
 	extraction: ExtractionPipeline,
 	chatId: string,
 	chunkTokens: number,
-): void {
-	if (process.env.NODE_ENV === "test") return;
+): Promise<void> {
+	if (process.env.NODE_ENV === "test") return Promise.resolve();
 	try {
 		const record = deps.chatStore.getChat(chatId);
-		if (!record) return;
+		if (!record) return Promise.resolve();
 		const covered = coverageOf(record.messages, deps.graphStore.readCoverage(), chatId);
-		if (covered.uncoveredTokens < chunkTokens) return;
-		void extraction.runExtraction(chatId).catch((err) => {
+		if (covered.uncoveredTokens === 0 || covered.uncoveredTokens < chunkTokens) return Promise.resolve();
+		return extraction.runExtraction(chatId).then(() => undefined, (err) => {
 			// BYOK (owner, 2026-09-22) + key presence (provider-key interlude,
 			// 2026-09-25): an unconfigured OR keyless write channel SKIPS (the
 			// coverage ledger keeps the messages uncovered — the next trigger
@@ -136,6 +136,7 @@ export function triggerExtraction(
 		});
 	} catch (err) {
 		console.error(`[chat ${chatId}] extraction trigger failed:`, err);
+		return Promise.resolve();
 	}
 }
 
@@ -144,13 +145,14 @@ export function triggerExtraction(
  * turn settles, let the memory worker look at the stretch of the session it
  * has not processed. The worker itself decides whether that stretch has
  * reached the chunk budget; this seam only fires it and files the outcome.
- * Fire-and-forget, never blocks the turn. Skipped under tests, like the
+ * Fire-and-forget at settle (the idle tidy awaits the returned promise,
+ * which never rejects). Skipped under tests, like the
  * extraction trigger: scripted chats are fixtures, and the worker is tested
  * directly with faux engines.
  */
-export function triggerMemoryUpdate(worker: MemoryWorker, chatId: string): void {
-	if (process.env.NODE_ENV === "test") return;
-	void worker.run(chatId).catch((err) => {
+export function triggerMemoryUpdate(worker: MemoryWorker, chatId: string, options?: { force?: boolean }): Promise<void> {
+	if (process.env.NODE_ENV === "test") return Promise.resolve();
+	return worker.run(chatId, options).then(() => undefined, (err) => {
 		// An unconfigured or keyless cheap slot SKIPS: the watermark stays, so
 		// the next trigger retries once the model is ready. An abort is the
 		// session being deleted. Only real failures log as errors.

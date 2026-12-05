@@ -1,18 +1,20 @@
 # desktop-local.ps1 — build this fork's Windows desktop app and update the
 # installed copy in one go (npm run desktop:local; run with pwsh 7).
 #
-#   1. close every running LearnHarness (forced: unsaved work in a session
+#   1. close every running Lumen Study (forced: unsaved work in a session
 #      in progress is lost)
 #   2. clear the old dist\ and .next\standalone so nothing stale is packaged
 #   3. next build → curate the server payload → electron-builder, stamped
 #      lhLocalBuild=true so the local build runs no auto-updater
-#   4. install silently over %LOCALAPPDATA%\Programs\learnharness (the user's
+#   4. install silently over %LOCALAPPDATA%\Programs\lumen-study (the user's
 #      real profile, even when the calling shell's environment points elsewhere)
 #   5. confirm the installed copy carries the local-build stamp
 #   6. delete dist\ (kept when any step fails, for inspection)
 #   7. open the installed app, through Explorer (the user's normal environment)
 #
-# The app's data (%APPDATA%\LearnHarness) is never touched.
+# The app's data (%APPDATA%\Lumen Study) is never touched here. On its first
+# launch the app copies an existing LearnHarness's data into it once
+# (electron/inherit-data.cjs); %APPDATA%\LearnHarness itself is only read.
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -32,8 +34,9 @@ $profileEnv = @{
 	TMP = Join-Path $localAppData 'Temp'
 }
 
-$installDir = Join-Path $localAppData 'Programs\learnharness'
-$installedExe = Join-Path $installDir 'LearnHarness.exe'
+$appName = 'Lumen Study'
+$installDir = Join-Path $localAppData 'Programs\lumen-study'
+$installedExe = Join-Path $installDir "$appName.exe"
 
 function Step([string]$text) { Write-Host "`n==> $text" -ForegroundColor Cyan }
 
@@ -42,13 +45,13 @@ function Invoke-Checked([string]$label, [scriptblock]$command) {
 	if ($LASTEXITCODE -ne 0) { throw "$label failed (exit $LASTEXITCODE); dist\ is kept for inspection." }
 }
 
-Step 'Closing running LearnHarness'
-$running = Get-Process -Name LearnHarness -ErrorAction SilentlyContinue
+Step "Closing running $appName"
+$running = Get-Process -Name $appName -ErrorAction SilentlyContinue
 if ($running) {
 	$running | Stop-Process -Force
 	$deadline = (Get-Date).AddSeconds(30)
-	while ((Get-Process -Name LearnHarness -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-	if (Get-Process -Name LearnHarness -ErrorAction SilentlyContinue) { throw 'LearnHarness did not exit within 30s.' }
+	while ((Get-Process -Name $appName -ErrorAction SilentlyContinue) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+	if (Get-Process -Name $appName -ErrorAction SilentlyContinue) { throw "$appName did not exit within 30s." }
 	Write-Host "closed $($running.Count) process(es)"
 } else {
 	Write-Host 'not running'
@@ -68,7 +71,7 @@ Invoke-Checked 'build-server' { node scripts/build-server.mjs }
 Step 'Packaging (local build: auto-update off)'
 Invoke-Checked 'electron-builder' { npx electron-builder --win --x64 --publish never '-c.extraMetadata.lhLocalBuild=true' }
 
-$installer = Get-ChildItem dist -Filter 'LearnHarness-*-x64-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$installer = Get-ChildItem dist -Filter "$appName-*-x64-setup.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $installer) { throw 'No installer found in dist\; dist\ is kept for inspection.' }
 
 Step "Installing $($installer.Name) silently"
@@ -97,7 +100,7 @@ Write-Host "installed $version (local build) at $installDir"
 Step 'Deleting dist\'
 Remove-Item -Recurse -Force dist
 
-Step 'Opening LearnHarness'
+Step "Opening $appName"
 # Through Explorer, so the app starts with the user's normal environment and
 # not this shell's: a redirected APPDATA would give it an empty data
 # directory, and an agent session's own variables would leak into it.

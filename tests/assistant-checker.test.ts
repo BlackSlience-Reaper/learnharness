@@ -1,7 +1,8 @@
 /**
  * The teaching assistant's check, service half
  * (src/agent/subagents/assistant-checker.ts): WHEN a check runs (which turns,
- * a render failure reported during or after a turn, one check per session)
+ * a render failure reported during or after a turn and fixed without waiting
+ * for the review, one review per session)
  * and WHAT HAPPENS to its findings (the note to the teacher, the repair
  * limit, the learner's card, cost). The model call is scripted; the store is
  * the real one over an isolated LH_DATA_DIR; the wake pipeline is a spy.
@@ -42,6 +43,8 @@ const TIKZ = "\\begin{document}\n\\draw (0,0) to[V, l=$u_O=\\pm U_Z$] (0,3);\n\\
 const failure: RenderFailure = { kind: "code-block", language: "tikz", source: TIKZ, error: "TeX compilation failed: Extra }, or forgotten $." };
 const lesson = `看图：\n\n\`\`\`tikz\n${TIKZ}\n\`\`\`\n\n继续。`;
 const diagnosis: AssistantFinding = { category: "render", summary: "电路图没有显示。", detail: "给标签加花括号。" };
+/** What a reported failure becomes: no model's diagnosis, an error. */
+const undiagnosed: AssistantFinding = { category: "render", severity: "error", summary: "The `tikz` block failed to render.", detail: failure.error, failure: { kind: "code-block", language: "tikz", source: TIKZ, error: failure.error } };
 const presentation: AssistantFinding = { category: "presentation", summary: "“见上图”没有图。", detail: "补上图。" };
 const content: AssistantFinding = { category: "content", summary: "公式符号错了。", detail: "应为负号。" };
 const step = { model: "faux:faux", inputTokens: 10, outputTokens: 5 } as never;
@@ -131,46 +134,62 @@ describe("when a check runs", () => {
 		assert.equal(state.runs.length, 0);
 	});
 
-	it("a failure reported while the turn is still running waits, and joins that turn's own check", async () => {
+	it("a failure reported while the turn is still running waits for it to settle, then is fixed apart from the review", async () => {
 		const chatId = session([learner("画电路")]);
 		const { checker, state } = harness({ findings: [diagnosis] });
 		state.running = true;
 		await checker.renderFailures(chatId, [failure]); // the block finished mid-stream
-		assert.equal(state.runs.length, 0, "the block is not in the record yet");
+		assert.equal(state.delivered.length, 0, "the block is not in the record yet");
 		const turn = [prose(lesson)];
 		chatStore.saveMessages(chatId, [...record(chatId).messages, ...turn]);
 		state.running = false;
 		await checker.turnSettled(chatId, idsOf(turn));
-		assert.equal(state.runs.length, 1, "one check, not one per trigger");
-		assert.ok(state.runs[0]!.prompt.includes("1. The `tikz` block failed to render.\n   Error shown to the learner: TeX compilation failed"));
-		assert.equal(state.runs[0]!.prompt.includes("Scope of this check"), false);
-		assert.equal(state.delivered.length, 1);
+		assert.equal(state.delivered.length, 1, "the redo went out");
+		assert.equal(state.runs.length, 1, "the turn is still reviewed");
+		assert.equal(state.runs[0]!.prompt.includes("failed to render"), false, "the review is not told of the failure");
+		const checks = record(chatId).assistantChecks!;
+		assert.equal(checks.length, 1, "the review's own render finding is dropped");
+		assert.deepEqual(checks[0]!.findings, [undiagnosed]);
 	});
 
-	it("a block still rendering when the turn settled: its failure, reported within the grace, joins the same check", async () => {
+	it("a block still rendering when the turn settled: its failure is fixed when reported, not after the review", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
-		const { checker, state } = harness({ findings: [diagnosis] });
+		const { checker, state } = harness({ findings: [] });
 		const settled = checker.turnSettled(chatId, idsOf(turn), 60);
 		await new Promise((resolve) => setTimeout(resolve, 10));
-		assert.equal(state.runs.length, 0, "the check waits for the browser");
-		void checker.renderFailures(chatId, [failure]);
+		await checker.renderFailures(chatId, [failure]);
+		assert.equal(state.delivered.length, 1, "fixed at once");
+		assert.equal(state.runs.length, 0, "the review has not started yet");
 		await settled;
-		assert.equal(state.runs.length, 1, "one model call for the turn, not two");
-		assert.ok(state.runs[0]!.prompt.includes("1. The `tikz` block failed to render."));
-		assert.equal(state.runs[0]!.prompt.includes("Scope of this check"), false);
-		assert.equal(state.delivered.length, 1);
+		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs[0]!.prompt.includes("failed to render"), false);
 	});
 
-	it("a failure reported after the turn settled starts a check of its own, limited to the failures", async () => {
+	it("a failure reported while a review is running does not wait for it", async () => {
+		const turn = [prose(lesson)];
+		const chatId = session([learner("画电路"), ...turn]);
+		const gate = deferred<AssistantFinding[]>();
+		const { checker, state } = harness({ findings: () => gate.promise });
+		const reviewing = checker.turnSettled(chatId, idsOf(turn));
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(state.runs.length, 1, "the review is under way");
+		await checker.renderFailures(chatId, [failure]);
+		assert.equal(state.delivered.length, 1, "the redo did not wait for the review");
+		gate.resolve([diagnosis, content]);
+		await reviewing;
+		assert.equal(state.runs.length, 1, "no second model call for the failure");
+		assert.deepEqual(record(chatId).assistantChecks!.map((check) => check.findings.map((finding) => finding.category)), [["render"], ["content"]]);
+	});
+
+	it("a failure reported after the turn settled is fixed at once, with no model call", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
 		const { checker, state } = harness({ findings: [diagnosis, content] });
 		await checker.renderFailures(chatId, [failure]);
-		assert.equal(state.runs.length, 1);
-		assert.ok(state.runs[0]!.prompt.includes("Scope of this check: the render failures listed above only."));
+		assert.equal(state.runs.length, 0);
 		const [check] = record(chatId).assistantChecks!;
-		assert.deepEqual(check!.findings, [diagnosis], "anything but the render findings is out of scope");
+		assert.deepEqual(check!.findings, [undiagnosed]);
 		assert.equal(check!.messageId, turn[0]!.id, "the card sits under the message that holds the block");
 		assert.equal(state.delivered.length, 1);
 	});
@@ -192,7 +211,7 @@ describe("when a check runs", () => {
 		const { checker, state } = harness({ findings: [diagnosis] });
 		await checker.renderFailures(chatId, [failure]);
 		await checker.renderFailures(chatId, [{ ...failure, source: `${TIKZ}\n`, error: "worded differently" }]);
-		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs.length, 0, "no model call");
 		assert.equal(state.delivered.length, 1);
 		assert.deepEqual(record(chatId).assistantChecks![0]!.failureKeys, [`${renderFailureKey(failure)}@${turn[0]!.id}`]);
 	});
@@ -225,7 +244,7 @@ describe("when a check runs", () => {
 		// The view reported while streaming (a provisional id), then again once it adopted the saved record.
 		await checker.renderFailures(chatId, [{ ...failure, messageId: "live-provisional-id" }]);
 		await checker.renderFailures(chatId, [{ ...failure, messageId: turn[0]!.id }]);
-		assert.equal(state.runs.length, 1);
+		assert.equal(state.runs.length, 0, "no model call");
 		assert.equal(state.delivered.length, 1);
 		assert.deepEqual(record(chatId).assistantChecks![0]!.failureKeys, [`${renderFailureKey(failure)}@${turn[0]!.id}`]);
 	});
@@ -370,13 +389,19 @@ describe("what happens to the findings", () => {
 		assert.equal(record(other).assistantChecks, undefined);
 	});
 
-	it("when the assistant's call fails, a recorded failure still reaches the teacher and the spent tokens are recorded", async () => {
+	it("when the assistant's call fails, a failure reported meanwhile still reaches the teacher and the spent tokens are recorded", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
 		const { checker, state } = harness({ findings: () => { throw new Error("provider exploded"); } });
 		const logged = console.error;
 		console.error = () => undefined;
-		try { await checker.renderFailures(chatId, [failure]); } finally { console.error = logged; }
+		try {
+			state.running = true;
+			await checker.renderFailures(chatId, [failure]);
+			state.running = false;
+			await checker.turnSettled(chatId, idsOf(turn));
+		} finally { console.error = logged; }
+		assert.equal(state.runs.length, 1);
 		assert.equal(state.delivered.length, 1);
 		assert.equal(record(chatId).turns!.length, 1);
 	});

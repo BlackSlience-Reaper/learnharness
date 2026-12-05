@@ -1,6 +1,6 @@
 import { chainsForSelection, formatChainLine } from "@/src/core";
 import { newGraphContextMessage, projectIdOf, type GraphContextPick } from "@/src/core";
-import { compactionInFlight, createChat, graphStoreFor, intakeRequired, intakeRequiredResponse, isTurnRunning, listChats, projectFromQuery, projectInstructionsFor, projectMemorySnapshot, readSettingsRecord, resolveProjectId, stores, titleFromPrompt } from "@/src/server";
+import { compactionInFlight, createChat, graphStoreFor, intakeRequired, intakeRequiredResponse, isTurnRunning, listChats, projectFromQuery, projectInstructionsFor, projectMemorySnapshot, readSettingsRecord, resolveProjectId, startIdleTidyCatchUp, stores, titleFromPrompt } from "@/src/server";
 import type { ChatListItem } from "@/src/core";
 
 /** The session picker's list: record-derived summaries (phase, pending
@@ -14,6 +14,8 @@ import type { ChatListItem } from "@/src/core";
 export async function GET(request: Request) {
 	const project = projectFromQuery(request);
 	if (!project.ok) return Response.json({ error: project.error }, { status: project.status });
+	// Idle tidy's restart catch-up: once per process, on the app's first list.
+	startIdleTidyCatchUp();
 	const chats: ChatListItem[] = listChats().filter((c) => c.projectId === project.projectId).map((c) => ({
 		...c,
 		busy: isTurnRunning(c.id),

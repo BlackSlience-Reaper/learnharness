@@ -389,9 +389,9 @@ export function ActivitySection({ feed: feedProp }: { feed?: ActivityFeed }) {
 	// rows match the session rows' hover. Empty means empty: the header sits
 	// alone (the cost span is population, not decoration).
 	return (
-		<section data-testid="activity-section" className="border-t border-border px-3 pb-3 pt-2">
-			<div className="mb-1 flex items-center gap-1.5 text-xs uppercase tracking-widest text-muted-foreground/70">
-				<ActivityIcon className="size-3" />
+		<section data-testid="activity-section" className="px-2 pt-2">
+			<div className="flex h-8 items-center gap-2.5 px-3 text-sm font-medium text-foreground">
+				<ActivityIcon className="size-4 text-muted-foreground" />
 				Background agents
 				{blobs.length > 0 && (
 					<span className="ml-auto tabular-nums" data-testid="activity-total-cost" title="Total running cost (inferred)">
@@ -453,7 +453,7 @@ function ActivityBlobRow({
 		<div
 			data-testid={`activity-blob-${blob.process}`}
 			data-activity-id={blob.id}
-			className="rounded-lg px-2 py-1.5 text-xs transition-colors hover:bg-accent"
+			className="rounded-lg px-3 py-1.5 text-xs transition-colors hover:bg-accent"
 		>
 			<div className="relative">
 				<button

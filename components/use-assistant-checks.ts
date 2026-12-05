@@ -12,10 +12,11 @@ import { useServerEvent, useServerResync } from "./server-events";
  */
 export interface AssistantChecksView {
 	checks: readonly AssistantCheckView[];
-	/** Hide a card. Resolves false when the server refused (its note still waits). */
-	dismiss(id: string): Promise<boolean>;
-	/** Record that the learner sent a card's findings to the teacher. */
-	markSent(id: string): Promise<boolean>;
+	/** Hide one finding. Resolves false when the server refused (its redo is on its way). */
+	dismiss(id: string, finding: number): Promise<boolean>;
+	/** Redo one finding. `send`: nothing automatic may carry it, so the
+	 *  caller sends it as the learner's own message. */
+	redo(id: string, finding: number, when: "now" | "next-turn"): Promise<"ok" | "send" | "failed">;
 }
 
 async function readChecks(chatId: string): Promise<AssistantCheckView[] | null> {
@@ -26,15 +27,17 @@ async function readChecks(chatId: string): Promise<AssistantCheckView[] | null> 
 	} catch { return null; }
 }
 
-async function postOp(chatId: string, op: "dismiss" | "sent", id: string): Promise<boolean> {
+async function postOp(chatId: string, op: "dismiss" | "redo-now" | "redo-next-turn", id: string, finding: number): Promise<{ ok: boolean; send?: boolean }> {
 	try {
 		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/assistant-checks`, {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ op, id }),
+			body: JSON.stringify({ op, id, finding }),
 		});
-		return res.ok;
-	} catch { return false; }
+		if (!res.ok) return { ok: false };
+		const body = (await res.json().catch(() => ({}))) as { send?: boolean };
+		return { ok: true, ...(body.send ? { send: true } : {}) };
+	} catch { return { ok: false }; }
 }
 
 export function useAssistantChecks(chatId: string): AssistantChecksView {
@@ -52,17 +55,17 @@ export function useAssistantChecks(chatId: string): AssistantChecksView {
 	useServerEvent("assistant-checks-changed", (event) => { if (event.chatId === current.current) void refresh(); });
 	useServerResync(() => { void refresh(); });
 
-	const dismiss = useCallback(async (id: string) => {
-		const ok = await postOp(current.current, "dismiss", id);
+	const dismiss = useCallback(async (id: string, finding: number) => {
+		const result = await postOp(current.current, "dismiss", id, finding);
 		void refresh();
-		return ok;
+		return result.ok;
 	}, [refresh]);
-	const markSent = useCallback(async (id: string) => {
-		const ok = await postOp(current.current, "sent", id);
+	const redo = useCallback(async (id: string, finding: number, when: "now" | "next-turn") => {
+		const result = await postOp(current.current, when === "now" ? "redo-now" : "redo-next-turn", id, finding);
 		void refresh();
-		return ok;
+		return !result.ok ? "failed" as const : result.send ? "send" as const : "ok" as const;
 	}, [refresh]);
 
 	// Another session's cards never show while this one's are being read.
-	return { checks: state.chatId === chatId ? state.checks : [], dismiss, markSent };
+	return { checks: state.chatId === chatId ? state.checks : [], dismiss, redo };
 }

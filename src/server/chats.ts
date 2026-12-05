@@ -1,4 +1,5 @@
 import { abortMemoryUpdate } from "../agent/subagents/memory-worker.ts";
+import { discardIdleTidy } from "./idle-tidy.ts";
 import { abortSessionTitle } from "../agent/subagents/session-title.ts";
 import { abortAssistantCheck } from "../agent/subagents/assistant-checker.ts";
 import { abortExtraction, extractionStatuses } from "../agent/subagents/extraction.ts";
@@ -188,6 +189,7 @@ function finishChatRecordDeletion(chatId: string): number {
 		abortMemoryUpdate(chatId); // nor has a memory update: spend stops, its later batches never run
 		abortSessionTitle(chatId); // nor a title call: it writes nothing
 		abortAssistantCheck(chatId); // nor a teaching-assistant check
+		discardIdleTidy(chatId); // nor an idle tidy
 	}
 	return jobsRemoved;
 }

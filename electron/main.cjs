@@ -43,10 +43,15 @@ const path = require("node:path");
 // renderer owns the number; this is the IPC widen target).
 const SIDEBAR_AUTOCLOSE = 928;
 
-const PRODUCT_NAME = "LearnHarness";
+// Lumen Study is a modified LearnHarness with its own name and data folder
+// (owner, 2026-12-05); UPSTREAM_NAME is where an existing LearnHarness keeps
+// its data, copied once on first launch (inherit-data.cjs).
+const PRODUCT_NAME = "Lumen Study";
+const UPSTREAM_NAME = "LearnHarness";
+const { inheritLearnHarnessData } = require("./inherit-data.cjs");
 
 // APP NAME → userData (owner, 2026-10-10): the Application Support dir is
-// exactly "LearnHarness" in dev AND packaged. Packaged Electron would
+// exactly PRODUCT_NAME in dev AND packaged. Packaged Electron would
 // otherwise derive it from package.json "name" (now lowercase
 // "learnharness"), and productName metadata alone doesn't reach app.name.
 // Must run before the LH_DEV_URL suffix below — dev becomes
@@ -143,6 +148,16 @@ if (process.argv.includes("--browser-service")) {
 				win.focus();
 			}
 		});
+		// First launch beside LearnHarness: start from a copy of its data.
+		try {
+			inheritLearnHarnessData({
+				userData: app.getPath("userData"),
+				sourceDir: path.join(app.getPath("appData"), process.env.LH_DEV_URL ? `${UPSTREAM_NAME}-dev` : UPSTREAM_NAME),
+				log,
+			});
+		} catch (err) {
+			log(`copying LearnHarness data failed: ${err?.stack ?? err}`);
+		}
 		main();
 	}
 }
@@ -773,6 +788,7 @@ async function main() {
 		if (!trustedAppWindows.has(BrowserWindow.fromWebContents(event.sender)) || !trustedSender(event, new URL(url).origin, BrowserWindow)) throw new Error("Untrusted desktop request.");
 		if (!subscriptions || !serverProcess?.connected) {
 			if (command?.op === "status") return [];
+			if (command?.op === "usage") return null;
 			throw new Error("Subscription sign-in requires the desktop app's private server connection.");
 		}
 		return subscriptionControl(command, subscriptions);
@@ -844,11 +860,11 @@ async function main() {
 	createWindow(url, firstWindow => {
 		const fromFirstWindow = event => !firstWindow.isDestroyed() && event.sender === firstWindow.webContents &&
 			trustedSender(event, new URL(url).origin, BrowserWindow);
-		let messages;
-		if (app.isPackaged && !devUrl) {
-			const { dismissalStore, startMessages } = require("./startup-messages.cjs");
-			messages = startMessages(firstWindow, dismissalStore(app.getPath("userData")));
-		}
+		// Startup notices are off in Lumen Study (owner, 2026-12-05): the feed is
+		// LearnHarness's (learnharness.ai), written for its users. Set a feed of
+		// our own in startup-messages.cjs and restore the startMessages() call to
+		// turn them back on.
+		const messages = null;
 		ipcMain.handle("lh:startup-message:take", event => messages && fromFirstWindow(event) ? messages.take() : null);
 		ipcMain.handle("lh:startup-message:dismiss", (event, id) => !!messages && fromFirstWindow(event) && messages.dismiss(id));
 	});

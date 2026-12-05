@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld("lh", {
 	},
 	subscriptions: {
 		status: () => ipcRenderer.invoke("lh:subscriptions:control", { op: "status" }),
+		usage: (providerId) => ipcRenderer.invoke("lh:subscriptions:control", { op: "usage", providerId }),
 		login: (providerId, enabled) => ipcRenderer.invoke("lh:subscriptions:control", { op: "login", providerId, enabled }),
 		cancel: (providerId) => ipcRenderer.invoke("lh:subscriptions:control", { op: "cancel", providerId }),
 		respond: (providerId, attemptId, promptId, value) => ipcRenderer.invoke("lh:subscriptions:control", { op: "respond", providerId, attemptId, promptId, value }),

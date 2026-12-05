@@ -268,7 +268,11 @@ async function compact(deps: CompactionDeps, chatId: string): Promise<void> {
 		const current = deps.chatStore.getChat(chatId);
 		if (!current) throw new Error(`Chat not found: ${chatId}`);
 		const end = messages.length;
-		deps.chatStore.saveMessages(chatId, [...current.messages.slice(0, end), marker, ...current.messages.slice(end)]);
+		const next = [...current.messages.slice(0, end), marker, ...current.messages.slice(end)];
+		// The marker blocks the old usage anchor, so this is the plain estimate
+		// over the cut-honored projection plus the system prompt.
+		details.tokensAfter = projectedContextTokens(deps.projectMessages?.({ ...current, messages: next }) ?? next, deps.systemPromptTokens, model);
+		deps.chatStore.saveMessages(chatId, next);
 		// The money channel: the summary is a real model call on the
 		// session's own engine — its usage keys to the marker (provenance:
 		// the transcript shows the compaction divider at the marker).

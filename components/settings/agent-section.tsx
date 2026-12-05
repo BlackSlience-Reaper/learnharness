@@ -64,7 +64,9 @@ import { PromptSegmentRow, promptSegmentName } from "./prompt-segment-row";
 import type React from "react";
 import {
 	COMPACTION_THRESHOLD_FLOOR,
+	IDLE_MINUTES_FLOOR,
 	MODEL_SLOTS,
+	ROLE_SLOT,
 	SEARCH_ENGINES,
 	resolveSettings,
 	isFileAccessFolder,
@@ -126,9 +128,135 @@ function ModelCatalogRefreshRow() {
 
 const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
-/** The one background role with a row of its own in Models: the teaching
- *  assistant. It follows the Cheap slot until a model is picked here. */
+/** The teaching assistant's row in Models. It follows the Cheap slot until a
+ *  model is picked here. */
 const ASSISTANT_ROLE = "teachingAssistant" as const satisfies BackgroundModelRole;
+
+const SLOT_LABEL: Record<ModelSlotName, string> = { strong: "Strong", cheap: "Cheap", vision: "Vision" };
+
+/** One background role's own model + thinking override (agent.models[role]),
+ *  following its slot (ROLE_SLOT) until something is picked. Used by the
+ *  teaching assistant in Agent → Models and by the memory agents in Memory.
+ *  Owns its dropdown state; the outside-click/Esc contract mirrors the
+ *  section's: a click elsewhere inside the dialog closes the menu. */
+export function RoleModelRow({
+	role,
+	label,
+	hint,
+	footer,
+	agent,
+	onSectionChange,
+}: {
+	role: BackgroundModelRole;
+	label: string;
+	hint: string;
+	/** The model menu's footer line ("Runs the … only"). */
+	footer: string;
+	agent: AgentSettings | undefined;
+	/** Writes the composed WHOLE agent section (replace-PUT discipline). */
+	onSectionChange: (next: AgentSettings) => unknown;
+}) {
+	const { catalog: body } = useModelCatalog();
+	const catalog = body?.models;
+	const slotName = ROLE_SLOT[role];
+	const slotLabel = SLOT_LABEL[slotName];
+	const [openMenu, setOpenMenu] = useState<"model" | "thinking" | null>(null);
+	const anchorRef = useRef<HTMLSpanElement>(null);
+	const interactions = useInteractionLayers();
+	useEffect(() => {
+		if (openMenu === null) return;
+		const onPointerDown = (e: PointerEvent) => {
+			if (!interactions.isElementEligible(document.querySelector<HTMLElement>(`[data-testid="slot-${openMenu}-menu-${role}"]`))) return;
+			const target = e.target as Node;
+			if (anchorRef.current?.contains(target)) return;
+			if (target instanceof Element && target.closest("[data-lh-menu]")) return;
+			if (target instanceof Element && target.closest('[role="dialog"]')) setOpenMenu(null);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		return () => document.removeEventListener("pointerdown", onPointerDown);
+	}, [openMenu, interactions, role]);
+	const override = agent?.models?.[role];
+	const modelId = override?.model?.id ?? "";
+	const provider = override?.model?.provider ?? "";
+	const thinking = override?.thinkingLevel ?? "";
+	// The model whose levels govern the thinking list: its own, else the slot's.
+	const coord = override?.model ?? body?.slots?.[slotName]?.model;
+	const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
+	const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
+	return (
+		<SettingsRow label={label} hint={hint} testid={`slot-row-${role}`}>
+			<span ref={openMenu ? anchorRef : undefined} className="relative flex items-center gap-2">
+				<ChatGPTBackgroundAccess provider={coord?.provider} /><NativeSubscriptionBackgroundAccess provider={coord?.provider} />
+				{(modelId || thinking) && (
+					<button
+						type="button"
+						data-testid={`slot-reset-${role}`}
+						className="text-xs text-muted-foreground hover:text-foreground"
+						onClick={() => { void onSectionChange(composeRoleModel(agent, role, "", "", "")); setOpenMenu(null); }}
+					>Use {slotLabel}</button>
+				)}
+				<MenuTrigger
+					value={modelId ? shortModelName(chosen?.name, modelId) : ""}
+					hint={modelId ? `${provider}:${modelId}` : undefined}
+					emptyLabel={slotLabel}
+					ariaLabel={`${label} model`}
+					testid={`slot-model-${role}`}
+					open={openMenu === "model"}
+					onClick={() => setOpenMenu(openMenu === "model" ? null : "model")}
+					widthClass="min-w-20"
+				/>
+				<MenuTrigger
+					value={thinking ? THINKING_LABEL[thinking] ?? thinking : ""}
+					emptyLabel={slotLabel}
+					ariaLabel={`${label} thinking`}
+					testid={`slot-thinking-${role}`}
+					open={openMenu === "thinking"}
+					onClick={() => setOpenMenu(openMenu === "thinking" ? null : "thinking")}
+					widthClass="w-20"
+				/>
+				{openMenu === "model" && (
+					<MenuShell
+						preferredSide="down"
+						anchorTestid={`slot-model-${role}`}
+						testid={`slot-model-menu-${role}`}
+						onClose={() => { setOpenMenu(null); return "closed"; }}
+						menuClass="flex w-[22rem] flex-col select-none rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+					>
+						<ModelMenuList
+							models={catalog ?? undefined}
+							effectiveId={modelId}
+							effectiveProvider={provider}
+							onPick={(entry) => {
+								const next = populateLevel(thinking || undefined, entry.supportedLevels);
+								void onSectionChange(composeRoleModel(agent, role, entry.provider, entry.id, next));
+								setOpenMenu(null);
+							}}
+							footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : footer}
+						/>
+					</MenuShell>
+				)}
+				{openMenu === "thinking" && (
+					<MenuShell
+						preferredSide="down"
+						anchorTestid={`slot-thinking-${role}`}
+						testid={`slot-thinking-menu-${role}`}
+						onClose={() => { setOpenMenu(null); return "closed"; }}
+						menuClass="flex w-44 flex-col gap-0.5 select-none rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
+					>
+						<ThinkingMenuList
+							levels={levels.map(String)}
+							effectiveLevel={thinking || undefined}
+							onPick={(level) => {
+								void onSectionChange(composeRoleModel(agent, role, provider, modelId, level));
+								setOpenMenu(null);
+							}}
+						/>
+					</MenuShell>
+				)}
+			</span>
+		</SettingsRow>
+	);
+}
 
 /** SegmentInfo as GET /api/settings/prompts returns it. */
 interface SegmentInfo {
@@ -459,7 +587,7 @@ export function AgentSection({
 	const [switchError, setSwitchError] = useState<string | null>(null);
 	/** One open dropdown for the whole section: which slot (or the search
 	 *  row), which kind. */
-	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search" | typeof ASSISTANT_ROLE; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
+	const [openMenu, setOpenMenu] = useState<{ target: ModelSlotName | "search"; kind: "model" | "thinking" | "engine" | "cache" } | null>(null);
 	const [advancedModels, setAdvancedModels] = useState(false);
 	const [workerConcurrencyError, setWorkerConcurrencyError] = useState<string | null>(null);
 	const menuAnchorRef = useRef<HTMLSpanElement>(null);
@@ -804,98 +932,17 @@ export function AgentSection({
 						</Fragment>
 					);
 				})}
-				{/* The teaching assistant: the first role with its own row. It
-				    checks every teacher turn on the Cheap slot unless a model
-				    (or a thinking level) is set here; written to
+				{/* The teaching assistant checks every teacher turn on the Cheap slot
+				    unless a model (or a thinking level) is set here; written to
 				    agent.models.teachingAssistant, not to the slots. */}
-				{(() => {
-					const override = agent?.models?.[ASSISTANT_ROLE];
-					const modelId = override?.model?.id ?? "";
-					const provider = override?.model?.provider ?? "";
-					const thinking = override?.thinkingLevel ?? "";
-					// The model whose levels govern the thinking list: its own, else Cheap's.
-					const coord = override?.model ?? slots?.cheap?.model;
-					const chosen = coord ? catalog?.find((m) => m.id === coord.id && m.provider === coord.provider) : undefined;
-					const levels = chosen ? chosen.supportedLevels : THINKING_LEVELS;
-					const thisMenuOpen = openMenu?.target === ASSISTANT_ROLE ? openMenu.kind : null;
-					return (
-						<SettingsRow
-							label="Teaching assistant"
-							hint="Checks each teacher turn for output that did not display and for mistakes. Follows Cheap unless set here."
-							testid={`slot-row-${ASSISTANT_ROLE}`}
-						>
-							<span ref={thisMenuOpen ? menuAnchorRef : undefined} className="relative flex items-center gap-2">
-								<ChatGPTBackgroundAccess provider={coord?.provider} /><NativeSubscriptionBackgroundAccess provider={coord?.provider} />
-								{(modelId || thinking) && (
-									<button
-										type="button"
-										data-testid={`slot-reset-${ASSISTANT_ROLE}`}
-										className="text-xs text-muted-foreground hover:text-foreground"
-										onClick={() => { void onSectionChange(composeRoleModel(agent, ASSISTANT_ROLE, "", "", "")); setOpenMenu(null); }}
-									>Use Cheap</button>
-								)}
-								<MenuTrigger
-									value={modelId ? shortModelName(chosen?.name, modelId) : ""}
-									hint={modelId ? `${provider}:${modelId}` : undefined}
-									emptyLabel="Cheap"
-									ariaLabel="Teaching assistant model"
-									testid={`slot-model-${ASSISTANT_ROLE}`}
-									open={thisMenuOpen === "model"}
-									onClick={() => setOpenMenu(thisMenuOpen === "model" ? null : { target: ASSISTANT_ROLE, kind: "model" })}
-									widthClass="min-w-20"
-								/>
-								<MenuTrigger
-									value={thinking ? THINKING_LABEL[thinking] ?? thinking : ""}
-									emptyLabel="Cheap"
-									ariaLabel="Teaching assistant thinking"
-									testid={`slot-thinking-${ASSISTANT_ROLE}`}
-									open={thisMenuOpen === "thinking"}
-									onClick={() => setOpenMenu(thisMenuOpen === "thinking" ? null : { target: ASSISTANT_ROLE, kind: "thinking" })}
-									widthClass="w-20"
-								/>
-								{thisMenuOpen === "model" && (
-									<MenuShell
-										preferredSide="down"
-										anchorTestid={`slot-model-${ASSISTANT_ROLE}`}
-										testid={`slot-model-menu-${ASSISTANT_ROLE}`}
-										onClose={() => { setOpenMenu(null); return "closed"; }}
-										menuClass="flex w-[22rem] flex-col select-none rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
-									>
-										<ModelMenuList
-											models={catalog ?? undefined}
-											effectiveId={modelId}
-											effectiveProvider={provider}
-											onPick={(entry) => {
-												const next = populateLevel(thinking || undefined, entry.supportedLevels);
-												void onSectionChange(composeRoleModel(agent, ASSISTANT_ROLE, entry.provider, entry.id, next));
-												setOpenMenu(null);
-											}}
-											footer={catalog && catalog.length === 0 ? "No models — add a provider key in Keys" : "Runs the teaching assistant only"}
-										/>
-									</MenuShell>
-								)}
-								{thisMenuOpen === "thinking" && (
-									<MenuShell
-										preferredSide="down"
-										anchorTestid={`slot-thinking-${ASSISTANT_ROLE}`}
-										testid={`slot-thinking-menu-${ASSISTANT_ROLE}`}
-										onClose={() => { setOpenMenu(null); return "closed"; }}
-										menuClass="flex w-44 flex-col gap-0.5 select-none rounded-xl border border-border bg-card p-2 text-xs shadow-xl"
-									>
-										<ThinkingMenuList
-											levels={levels.map(String)}
-											effectiveLevel={thinking || undefined}
-											onPick={(level) => {
-												void onSectionChange(composeRoleModel(agent, ASSISTANT_ROLE, provider, modelId, level));
-												setOpenMenu(null);
-											}}
-										/>
-									</MenuShell>
-								)}
-							</span>
-						</SettingsRow>
-					);
-				})()}
+				<RoleModelRow
+					role={ASSISTANT_ROLE}
+					label="Teaching assistant"
+					hint="Checks each teacher turn for output that did not display and for mistakes. Follows Cheap unless set here."
+					footer="Runs the teaching assistant only"
+					agent={agent}
+					onSectionChange={onSectionChange}
+				/>
 				<ModelCatalogRefreshRow />
 				<SettingsRow
 					label="Concurrent worker requests"
@@ -1124,6 +1171,62 @@ export function AgentSection({
 						onChange={(includeReasoning) => onCompactionChange({ ...compaction, includeReasoning })}
 					/>
 				</SettingsRow>
+				<SettingsRow
+					label="Tidy up idle sessions"
+					hint="When a session has been idle for a while, finish its graph extraction and memory update, and compact it if its context is over the idle threshold."
+					testid="compaction-row-idle-tidy"
+				>
+					<Toggle
+						label="Tidy up idle sessions"
+						checked={resolvedCompaction.idleTidy}
+						onChange={(idleTidy) => onCompactionChange({ ...compaction, idleTidy })}
+					/>
+				</SettingsRow>
+				{resolvedCompaction.idleTidy && (
+					<>
+						<SettingsRow
+							label="Idle after"
+							hint={`${resolvedCompaction.idleMinutes} min`}
+							testid="compaction-row-idle-minutes"
+						>
+							<CommitInput
+								type="number"
+								value={String(compaction?.idleMinutes ?? "")}
+								placeholder={String(resolvedCompaction.idleMinutes)}
+								ariaLabel="idle minutes"
+								testid="input-compaction-idle-minutes"
+								onCommit={(v) => {
+									if (v === "") return onCompactionChange({ ...compaction, idleMinutes: undefined });
+									const n = Number(v);
+									if (!Number.isFinite(n) || n <= 0) return false;
+									return onCompactionChange({ ...compaction, idleMinutes: Math.max(IDLE_MINUTES_FLOOR, Math.round(n)) });
+								}}
+							/>
+						</SettingsRow>
+						<SettingsRow
+							label="Idle compaction threshold"
+							hint={`${resolvedCompaction.idleThresholdTokens} tok`}
+							testid="compaction-row-idle-threshold"
+						>
+							<CommitInput
+								type="number"
+								value={String(compaction?.idleThresholdTokens ?? "")}
+								placeholder={String(resolvedCompaction.idleThresholdTokens)}
+								ariaLabel="idle compaction threshold"
+								testid="input-compaction-idle-threshold"
+								onCommit={(v) => {
+									if (v === "") return onCompactionChange({ ...compaction, idleThresholdTokens: undefined });
+									const n = Number(v);
+									if (!Number.isFinite(n) || n <= 0) return false;
+									return onCompactionChange({
+										...compaction,
+										idleThresholdTokens: Math.max(COMPACTION_THRESHOLD_FLOOR, Math.round(n)),
+									});
+								}}
+							/>
+						</SettingsRow>
+					</>
+				)}
 			</SettingsGroup>
 
 			<SettingsGroup label="System prompts" testid="group-prompts">
@@ -1139,7 +1242,7 @@ export function AgentSection({
 						    each agent's own section in prompt-assembly order. */}
 						{sectionedSegments(prompts).map((section) => (
 							<div key={section.id} data-testid={`prompt-section-${section.id}`}>
-								<p className="mb-1 text-xs uppercase tracking-widest text-muted-foreground/70">
+								<p className="mb-1 text-[13px] font-medium text-muted-foreground">
 									{section.label}
 								</p>
 								{section.segments.map((info) => <PromptSegmentRow key={info.path}

@@ -53,11 +53,8 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 		theme: delta?.theme ?? f.theme,
 		background: delta?.background ?? f.background,
 		colors: delta?.colors ?? f.colors,
-		fontFamily: delta?.fontFamily ?? f.fontFamily,
 		proseFontSize: delta?.proseFontSize ?? f.proseFontSize,
 		codeLigatures: delta?.codeLigatures ?? f.codeLigatures,
-		sessionNameSerif: delta?.sessionNameSerif ?? f.sessionNameSerif,
-		uiStyle: delta?.uiStyle ?? f.uiStyle,
 		compactSessionList: delta?.compactSessionList ?? f.compactSessionList,
 		transcriptMaxWidth: delta?.transcriptMaxWidth ?? f.transcriptMaxWidth,
 		adaptiveQuestions: delta?.adaptiveQuestions ?? f.adaptiveQuestions,
@@ -70,14 +67,6 @@ export function resolveAppearance(delta: AppearanceSettings | undefined) {
 	};
 }
 
-/** Reading fonts the app ships itself (next/font in app/layout.tsx), by
- *  family name → the CSS variable carrying the bundled face. They work
- *  without being installed: an installed copy wins by name, the bundled
- *  one fills in otherwise. Exported for the font menu and tests. */
-export const BUNDLED_READING_FONTS: Readonly<Record<string, string>> = {
-	"JetBrains Mono": "var(--font-jetbrains)",
-};
-
 /** THE mapping: resolved appearance + active theme → the CSS variables to
  *  set on <html>. Colors: the theme with every override applied
  *  (core/themes.ts effectiveColors → themeVars). Type knobs: absent
@@ -87,23 +76,12 @@ export function appearanceVars(
 	theme: Theme,
 ): Record<string, string> {
 	const vars: Record<string, string> = themeVars(effectiveColors(theme, a), theme.mode);
-	// Claude style owns the reading and title fonts (app/claude-style.css):
-	// an inline --font-prose/--font-title would beat its stylesheet values.
-	const claude = a.uiStyle === "claude";
-	if (a.fontFamily !== null && !claude) {
-		const bundled = BUNDLED_READING_FONTS[a.fontFamily];
-		vars["--font-prose"] = `"${a.fontFamily}", ${bundled ? `${bundled}, ` : ""}var(--font-sans3), ui-sans-serif, system-ui, sans-serif`;
-	}
 	// The ONE documented reading-size variable (typography round 4): prose,
 	// inputs, and session titles all read it, so one setProperty moves them.
 	vars["--lh-prose-size"] = `${a.proseFontSize}px`;
 	// Code surfaces opt in to this token; never change prose or UI shaping.
 	// "normal" permits the font's behavior rather than forcing glyph joining.
 	vars["--lh-code-ligatures"] = a.codeLigatures ? "normal" : "none";
-	// Session names: CMU Serif by default; the toggle swaps the title font
-	// to the prose family — covers chat.tsx + new-session.tsx titles with
-	// zero component edits (they use the .font-title utility).
-	if (!a.sessionNameSerif && !claude) vars["--font-title"] = "var(--font-prose)";
 	// The session transcript's maximum width (rem). Absent = Full: the
 	// stylesheet's `none` returns, exactly today's full-width column.
 	if (a.transcriptMaxWidth !== null) vars["--lh-transcript-max"] = `${a.transcriptMaxWidth}rem`;
@@ -131,14 +109,12 @@ interface AppearanceContextValue {
 	delta: AppearanceSettings | undefined;
 	/** The active theme's variant (the class on <html>). */
 	resolvedMode: RenderedMode;
-	/** The active theme (Default when the record's id is gone). */
+	/** The active theme (core/themes.ts resolveTheme). */
 	activeTheme: Theme;
 	/** The active theme with every override applied — what is on screen. */
 	colors: ThemeColors;
-	/** Presets, then imported customs. */
-	themes: Theme[];
-	/** Re-read the catalog after an import or a removal. */
-	refreshThemes: () => Promise<void>;
+	/** The built-in themes, in card order. */
+	themes: readonly Theme[];
 	/** Called by the settings page after a successful section PUT. */
 	onAppearanceChange: (delta: AppearanceSettings | undefined) => void;
 }
@@ -151,8 +127,7 @@ const AppearanceContext = createContext<AppearanceContextValue>({
 	resolvedMode: DEFAULT_CONTEXT_THEME.mode,
 	activeTheme: DEFAULT_CONTEXT_THEME,
 	colors: DEFAULT_CONTEXT_THEME.colors,
-	themes: [...BUILTIN_THEMES],
-	refreshThemes: async () => {},
+	themes: BUILTIN_THEMES,
 	onAppearanceChange: () => {},
 });
 
@@ -168,19 +143,13 @@ export function AppearanceProvider({
 	children: React.ReactNode;
 	/** The record's appearance delta, read server-side by the layout. */
 	initialAppearance: AppearanceSettings | undefined;
-	/** The active theme the layout resolved (a custom one included). */
+	/** The active theme the layout resolved. */
 	initialTheme: Theme;
 }) {
 	const [delta, setDelta] = useState<AppearanceSettings | undefined>(initialAppearance);
-	const [themes, setThemes] = useState<Theme[]>(() =>
-		initialTheme.builtin ? [...BUILTIN_THEMES] : [...BUILTIN_THEMES, initialTheme],
-	);
 	const appliedRef = useRef<string>("");
 	const appearance = useMemo(() => resolveAppearance(delta), [delta]);
-	const activeTheme = useMemo(
-		() => resolveTheme(appearance.theme, themes.filter((t) => !t.builtin)),
-		[appearance.theme, themes],
-	);
+	const activeTheme = useMemo(() => resolveTheme(appearance.theme), [appearance.theme]);
 	const mode = activeTheme.mode;
 	const colors = useMemo(() => effectiveColors(activeTheme, appearance), [activeTheme, appearance]);
 
@@ -193,13 +162,6 @@ export function AppearanceProvider({
 		root.classList.toggle("dark", mode === "dark");
 		root.classList.toggle("light", mode === "light");
 	}, [mode, initialTheme.mode]);
-
-	// The interface style (app/claude-style.css keys off this class). The
-	// layout server-renders it for first paint; this owns live switches.
-	const uiStyle = appearance.uiStyle;
-	useLayoutEffect(() => {
-		document.documentElement.classList.toggle("lh-style-claude", uiStyle === "claude");
-	}, [uiStyle]);
 
 	// The vars apply on every change — stringified as the change signal.
 	const vars = useMemo(() => appearanceVars(appearance, activeTheme), [appearance, activeTheme]);
@@ -250,22 +212,6 @@ export function AppearanceProvider({
 		window.lh?.setAppearance?.({ mode, background });
 	}, [mode, background]);
 
-	const refreshThemes = useCallback(async () => {
-		try {
-			const res = await fetch("/api/themes");
-			if (!res.ok) return;
-			const body = (await res.json()) as { themes?: Theme[] };
-			if (Array.isArray(body.themes)) setThemes(body.themes);
-		} catch {
-			/* the presets stay — not worth a crash */
-		}
-	}, []);
-
-	// One catalog read per app load (the imported customs).
-	useEffect(() => {
-		void refreshThemes();
-	}, [refreshThemes]);
-
 	const onAppearanceChange = useCallback((next: AppearanceSettings | undefined) => {
 		// There is no startup settings GET to race this save: the layout
 		// seeds the record synchronously into the provider's initial state.
@@ -273,8 +219,8 @@ export function AppearanceProvider({
 	}, []);
 
 	const value = useMemo(
-		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange }),
-		[appearance, delta, mode, activeTheme, colors, themes, refreshThemes, onAppearanceChange],
+		() => ({ appearance, delta, resolvedMode: mode, activeTheme, colors, themes: BUILTIN_THEMES, onAppearanceChange }),
+		[appearance, delta, mode, activeTheme, colors, onAppearanceChange],
 	);
 	return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }
