@@ -2367,11 +2367,15 @@ ${draft}` : item.text);
 									) : (
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
-											{/* Tool-call groups (owner, 2026-12-05): runs of quiet tool rows and
-											    thinking fold into one summary row; a step boundary showing
-											    checks, a side entry or the teach divider breaks a run. */}
+											{/* Turn groups (owner, 2026-12-05): runs of working rows (tools,
+											    thinking, retries, the plan, the assessment, answered questions,
+											    dispatches, settled checks, the turn-end ones included) fold into
+											    one summary row; prose, unsettled checks, a side entry or the
+											    teach divider break a run. */}
 											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1}
-												stepCarries={(pi) => !!checkPlaces.get(m.id)?.get(pi)?.length || sideEntries.get(m.id)?.has(pi) === true ||
+												checksAt={(pi) => checkPlaces.get(m.id)?.get(pi)} renderChecks={(pi) => renderChecks(checkPlaces.get(m.id)?.get(pi))}
+												malformed={(part) => !busy && malformedQuestions.some(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId)}
+												stepCarries={(pi) => sideEntries.get(m.id)?.has(pi) === true ||
 													(mi > 0 && phases[mi] === "teach" && phases[mi - 1] !== "teach" && teachStepIndex(m.parts) === pi)}
 												rows={m.parts.map((part, pi) => {
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
@@ -2469,7 +2473,6 @@ ${draft}` : item.text);
 												}
 											})} />
 										</MessageContent>
-										{m.role === "assistant" && renderChecks(checkPlaces.get(m.id)?.get(m.parts.length))}
 										{m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
 									</Message>
 									)}

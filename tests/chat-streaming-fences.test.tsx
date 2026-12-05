@@ -134,7 +134,13 @@ test("a streaming thinking block's open fence is incomplete; it compiles once th
 	// A settled thinking block (followed by its answer) compiles as complete source.
 	const earlier = { ...assistant([{ type: "thinking", thinking: "Earlier:\n\n```lesson\nsaved half" }, { type: "text", text: "Done." }]), id: "earlier" } as unknown as LhMessage;
 	const fixture = await resumedChat(earlier).catch(error => { applyExpandByDefault("agentThinking", false); throw error; });
-	const { mounts, push, settle, document, finish } = fixture;
+	const { mounts, push, settle: settleOnly, document, finish } = fixture;
+	// Thinking folds into the turn's collapsed group: open every group so its blocks mount.
+	const settle = async () => {
+		await settleOnly();
+		await act(async () => { for (const button of document.querySelectorAll<HTMLElement>('[data-testid="tool-run-group"] > button[aria-expanded="false"]')) button.click(); });
+		await settleOnly();
+	};
 	try {
 		await settle();
 		assert.deepEqual(mounts, [{ source: "saved half", incomplete: false }], "a settled thinking block is never animating");

@@ -155,6 +155,10 @@ test("clicking the Plan chip toggles the plan popup and aria-expanded state", as
 
 		// 5. Opening via transcript PlanBlock then clicking plan-chip closes it;
 		//    PlanPopup backdrop click and Escape also still close it.
+		// The plan diagram folds into the turn's collapsed group: open it.
+		const group = doc.querySelector<HTMLButtonElement>('[data-testid="tool-run-group"] > button');
+		assert.ok(group, "the plan sits in a turn group");
+		await fixture.click(group);
 		assert.ok(planBlock(), "transcript PlanBlock should render");
 		await fixture.click(planBlock()!);
 		assert.ok(popup(), "clicking PlanBlock should open plan-popup");
