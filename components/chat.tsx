@@ -61,7 +61,7 @@ import { useFieldCycle } from "@/components/field-cycle";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { JobsContext } from "@/components/jobs-context";
-import { QuestionAttachmentList, QuestionAttachmentRecordsContext, hasQuestionAttachments, useQuestionAttachmentRecords } from "@/components/question-attachments";
+import { QuestionAttachmentList, QuestionAttachmentRecordsContext, hasQuestionAttachments, questionAttachmentsSourceId, useQuestionAttachmentRecords } from "@/components/question-attachments";
 import { readQuestionAttachments } from "@/src/core";
 import { StatsBar } from "@/components/stats-bar";
 import { isUntouchedRename } from "@/components/regenerate-title";
@@ -2734,6 +2734,7 @@ ${draft}` : item.text);
 					// owning the dock leaves the lines read-only).
 					onEditQueuedSteer={sendAllowed ? editQueuedSteer : undefined}
 					onSendQueuedSteerNow={sendAllowed ? sendQueuedSteerNow : undefined}
+					selectionActions={selectionActions}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -3151,6 +3152,7 @@ export function DockOverlay({
 	queuedSteers,
 	onEditQueuedSteer,
 	onSendQueuedSteerNow,
+	selectionActions,
 }: {
 	viewReader?: SessionInputViewReader;
 	viewTargets?: SessionViewTargets;
@@ -3240,6 +3242,9 @@ export function DockOverlay({
 	 *  composer is not usable — the lines are then read-only. */
 	onEditQueuedSteer?: (id: string) => void;
 	onSendQueuedSteerNow?: (id: string) => void;
+	/** The transcript's Cite and Ask, offered over a selection in the open
+	 *  question's attachments too (they are text of the question's message). */
+	selectionActions?: readonly SelectionAction[];
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
@@ -3471,6 +3476,15 @@ export function DockOverlay({
 	// The flank figures' rendered width (their list shrinks to its content),
 	// tracked live: images load late and scale with the flank.
 	const attachmentFlankRef = useRef<HTMLDivElement>(null);
+	// Figure comments (crosshair, Ask/Fix) and Cite/Ask over selected text.
+	const attachmentsMessageId = questionAttachmentsSourceId(pending);
+	// The selection toolbars' viewports: the flank, or the inline list.
+	const [attachmentFlankEl, setAttachmentFlankEl] = useState<HTMLDivElement | null>(null);
+	const [attachmentInlineEl, setAttachmentInlineEl] = useState<HTMLDivElement | null>(null);
+	const attachmentFlankCallbackRef = useCallback((element: HTMLDivElement | null) => {
+		attachmentFlankRef.current = element;
+		setAttachmentFlankEl(element);
+	}, []);
 	const [figuresW, setFiguresW] = useState(0);
 	// The height the flank figures need unscaled (QuestionAttachmentList reports it).
 	const [figuresH, setFiguresH] = useState(0);
@@ -3785,9 +3799,12 @@ export function DockOverlay({
 					{/* Question attachments, inline (owner 2026-12-02): when the flank
 					    is too narrow for them, they sit above the card instead. */}
 					{pending && attachmentSide && expanded && !attachmentsFit && (
-						<div className="pointer-events-auto">
-							<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="inline" />
+						<div ref={setAttachmentInlineEl} className="pointer-events-auto">
+							<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="inline" sourceMessageId={attachmentsMessageId} />
 						</div>
+					)}
+					{selectionActions && attachmentsMessageId && pending && attachmentSide && expanded && !attachmentsFit && (
+						<SelectionToolbar viewport={attachmentInlineEl} actions={selectionActions} />
 					)}
 					<div ref={shellRef} data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer)">
 						{preparationStatus}
@@ -4005,7 +4022,7 @@ export function DockOverlay({
 				<div
 					data-testid="question-attachments-flank"
 					data-side={attachmentSide}
-					ref={attachmentFlankRef}
+					ref={attachmentFlankCallbackRef}
 					// flankShift: the box reaches the card's far-side position
 					// (side by side); pairShift then centres it with the card.
 					style={{
@@ -4019,8 +4036,11 @@ export function DockOverlay({
 						attachmentSide === "left" ? "left-4 items-end" : "right-4 items-start"
 					} ${attachmentsFit ? "pointer-events-auto opacity-100 blur-0" : "pointer-events-none opacity-0 blur-md"}`}
 				>
-					<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="flank" onNaturalHeight={reportFiguresH} />
+					<QuestionAttachmentList toolCallId={pending.toolCallId} input={pending.input} variant="flank" sourceMessageId={attachmentsMessageId} onNaturalHeight={reportFiguresH} />
 				</div>
+			)}
+			{selectionActions && attachmentsMessageId && pending && attachmentSide && attachmentsFit && (
+				<SelectionToolbar viewport={attachmentFlankEl} actions={selectionActions} />
 			)}
 			</div>
 		</div>

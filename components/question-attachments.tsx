@@ -52,6 +52,13 @@ export function hasQuestionAttachments(input: unknown): boolean {
 	return readQuestionAttachments(input).attachments.length > 0;
 }
 
+/** The message an open question's attachments belong to (owner, 2026-12-05):
+ *  their figures take comments and their text is citable, as in the
+ *  transcript. A live c_ message has no saved id to point at yet. */
+export function questionAttachmentsSourceId(pending: { messageId: string } | null | undefined): string | undefined {
+	return pending && pending.messageId && !pending.messageId.startsWith("c_") ? pending.messageId : undefined;
+}
+
 /** A figure the flank may scale: an image or a diagram's root svg, not an
  *  icon-sized one and not a piece of a typeset formula. */
 const FLANK_FIGURE_MIN_PX = 40;
@@ -125,7 +132,8 @@ export function QuestionAttachmentList({
 	/** flank: beside the dock (fills the flank's height); inline: above the
 	 *  card in the dock (height-capped); answered: inside the answered card. */
 	variant: "flank" | "inline" | "answered";
-	/** The answered card only: the material becomes citable text of this tutor message. */
+	/** The question's saved message: the material becomes citable text of it,
+	 *  and its figures take comments (crosshair, Ask/Fix). */
 	sourceMessageId?: string;
 	/** The flank only: the height the list needs to show everything unscaled. */
 	onNaturalHeight?: (height: number) => void;

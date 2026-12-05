@@ -9,7 +9,8 @@ import { Button } from "./ui/button";
 
 /**
  * Comments on a figure (owner, 2026-12-05). Over a rendered static figure in
- * the session's transcript the cursor is a crosshair; a click opens a small
+ * the session's transcript, or in the open question's attachments beside the
+ * dock (they carry the question's message id), the cursor is a crosshair; a click opens a small
  * box at that point. Ask hands the comment to the side chat of the figure's
  * segment; Fix asks for the figure to be changed (a check of its own on the
  * teaching assistant's card, redone at once). The models get no image: the
