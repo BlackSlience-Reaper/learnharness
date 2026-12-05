@@ -28,6 +28,9 @@
 # (electron/inherit-data.cjs); %APPDATA%\LearnHarness itself is only read.
 
 $ErrorActionPreference = 'Stop'
+# git and npm print UTF-8; read them as such (a commit subject in Chinese
+# otherwise comes out garbled in the console's legacy code page).
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new()
 $repo = Split-Path -Parent $PSScriptRoot
 $buildDir = "$repo-desktop-build"
 
