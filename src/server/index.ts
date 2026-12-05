@@ -57,7 +57,7 @@ export { startIdleTidyCatchUp } from "./idle-tidy.ts";
 // Personal memory: the Settings view, the learner's edits and the manager.
 export * from "./memory.ts";
 export { triggerSessionTitle, regenerateSessionTitle } from "./session-title.ts";
-export { noteRenderFailures, listAssistantChecks, dismissAssistantFinding, redoAssistantFinding } from "./assistant-check.ts";
+export { noteRenderFailures, listAssistantChecks, dismissAssistantFinding, redoAssistantFinding, commentOnFigure } from "./assistant-check.ts";
 export { questionAssist, createQuestionAssistService, type QuestionAssistService, type QuestionAssistDeps } from "./question-assist.ts";
 export { sideChats, createSideChatService, type SideChatService, type SideChatDeps, type SideStreamEvent } from "./side-chat.ts";
 export { runPiTurn, piTurnResponse, type PiTurnHandle, type PiTurnSpec } from "./pi/ui-stream.ts";

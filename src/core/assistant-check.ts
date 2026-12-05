@@ -539,7 +539,9 @@ export const ASSISTANT_SEND_INTRO = "The teaching assistant flagged the followin
 
 /** The learner-visible message for these findings: Redo now when the
  *  connection allows no automatic turn. */
-export function assistantSendText(findings: readonly Pick<AssistantFinding, "summary" | "detail">[]): string {
+export function assistantSendText(findings: readonly Pick<AssistantFinding, "category" | "summary" | "detail">[]): string {
+	// The learner's own comment goes as their words, with where they clicked.
+	if (learnerComments(findings)) return findings.map((finding) => `${finding.summary}\n\n(${finding.detail})`).join("\n\n");
 	return `${ASSISTANT_SEND_INTRO}\n\n${findings.map((finding, index) => `${index + 1}. ${finding.summary}\n${finding.detail}`).join("\n\n")}`;
 }
 
@@ -555,21 +557,42 @@ function noteItem(finding: AssistantFinding): string {
 			indent(failure.source),
 		].join("\n");
 	}
+	const figure = finding.figure;
+	if (finding.category === "comment" && figure) {
+		return [
+			`(learner comment on a figure) ${finding.summary}`,
+			indent(`Where: ${figure.location}`),
+			"   Figure source:",
+			indent(figure.source),
+		].join("\n");
+	}
 	return `(${finding.category}) ${finding.summary}\n${indent(finding.detail)}`;
+}
+
+/** The note's intro when the learner asked for a figure to be changed. */
+export const LEARNER_COMMENT_NOTE_INTRO = "The learner commented on a figure you sent and asked for it to be changed. Change it in this turn: send only the corrected figure, say in one line what it replaces, then continue where you left off. If the figure is right as it is, say so in one line and why.";
+/** The side correction's header for the learner's comments. */
+export const LEARNER_COMMENT_CORRECTION_HEADER = "The learner's comment on a figure (change the figure to address it; if it is right as it is, change nothing and say why):";
+
+/** Whether these findings are the learner's own comments. */
+export function learnerComments(findings: readonly Pick<AssistantFinding, "category">[]): boolean {
+	return findings.length > 0 && findings.every((finding) => finding.category === "comment");
 }
 
 /** The model-facing text of a redo's note. */
 export function assistantRedoNoteText(input: { kind: ChatKind | undefined; findings: readonly AssistantFinding[]; when: "now" | "next-turn" }): string {
-	const base = input.when === "now" ? ASSISTANT_NOTE_INTRO : ASSISTANT_NOTE_NEXT_TURN_INTRO;
+	const base = learnerComments(input.findings) ? LEARNER_COMMENT_NOTE_INTRO : input.when === "now" ? ASSISTANT_NOTE_INTRO : ASSISTANT_NOTE_NEXT_TURN_INTRO;
 	const intro = input.kind === "practice" ? `${base} ${ASSISTANT_STEER_PRACTICE_RULE}` : base;
 	return `${intro}\n\n${input.findings.map((finding, index) => `${index + 1}. ${noteItem(finding)}`).join("\n\n")}`;
 }
 
 /** The note telling the teacher what a side correction changed. */
-export function assistantCorrectionNoteText(edits: readonly AssistantCorrectionEdit[], optionsChanged: boolean): string {
+export function assistantCorrectionNoteText(edits: readonly AssistantCorrectionEdit[], optionsChanged: boolean, learner = false): string {
 	const items = edits.map((edit, index) => `${index + 1}. In ${edit.toolCallId ? "your question" : "your message"}, this text:\n${indent(edit.original)}\n   now reads:\n${indent(edit.replacement)}`);
 	return [
-		"Teaching assistant correction: while the learner's question was open, parts of what you sent were wrong or broken, and they were corrected in place. The learner saw the corrected version, and your messages above already show it.",
+		learner
+			? "Learner-requested correction: while the learner's question was open, they commented on a figure you sent and it was changed in place. The learner saw the corrected version, and your messages above already show it."
+			: "Teaching assistant correction: while the learner's question was open, parts of what you sent were wrong or broken, and they were corrected in place. The learner saw the corrected version, and your messages above already show it.",
 		items.join("\n\n"),
 		...(optionsChanged ? ["The question's options changed, so the learner's earlier choice was cleared and they chose again."] : []),
 		"Do not send these corrections again. Continue from the learner's latest input.",
@@ -655,6 +678,8 @@ export interface AssistantCheckView {
 	findings: AssistantFindingView[];
 	/** Errors were not redone automatically: why. */
 	manual?: "limit" | "background-off";
+	/** `learner`: the learner's own comment on a figure. */
+	origin?: "learner";
 }
 
 /** The card's view of a check, or null when nothing on it is left to show. */
@@ -690,7 +715,7 @@ export function assistantCheckView(check: AssistantCheck, messages: readonly LhM
 	}
 	if (findings.length === 0) return null;
 	findings.sort((a, b) => compareSeverity(a.severity, b.severity) || a.index - b.index);
-	return { id: check.id, messageId: check.messageId, at: check.at, findings, ...(check.manual ? { manual: check.manual } : {}) };
+	return { id: check.id, messageId: check.messageId, at: check.at, findings, ...(check.manual ? { manual: check.manual } : {}), ...(check.origin ? { origin: check.origin } : {}) };
 }
 
 // ─── where a card shows ──────────────────────────────────────────────────────

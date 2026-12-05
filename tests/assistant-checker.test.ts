@@ -27,7 +27,7 @@ import type { RenderFailure } from "../src/core/assistant-check.ts";
 const { chatStore } = await import("../src/store/chats.ts");
 const { subscribe } = await import("../src/core/events.ts");
 const { abortAssistantCheck, createAssistantChecker } = await import("../src/agent/subagents/assistant-checker.ts");
-const { ASSISTANT_STEER_INTRO, assistantSteerId, buildAssistantCheckSteer, renderFailureKey } = await import("../src/core/assistant-check.ts");
+const { ASSISTANT_STEER_INTRO, LEARNER_COMMENT_NOTE_INTRO, assistantSendText, assistantSteerId, buildAssistantCheckSteer, renderFailureKey } = await import("../src/core/assistant-check.ts");
 
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
 
@@ -466,5 +466,47 @@ describe("the card's life", () => {
 		chatStore.saveMessages(chatId, [...record(chatId).messages, note]);
 		second.checker.restoreRepairs(chatId);
 		assert.equal(second.state.delivered.length, 1);
+	});
+});
+
+describe("the learner's comment on a figure (Fix)", () => {
+	const location = "The `tikz` figure, clicked at about 20% from the left and 70% from the top, near the labels: \"mid\".";
+	const input = (messageId: string) => ({ messageId, comment: "标签 mid 和 D1/D2 重叠了", figure: { language: "tikz", source: TIKZ, location } });
+
+	it("is a check of its own, marked as the learner's, and goes to the teacher at once with the figure's source", async () => {
+		const turn = [prose(lesson)];
+		const chatId = session([learner("画电路"), ...turn]);
+		const { checker, state } = harness();
+		assert.equal(await checker.comment(chatId, input(turn[0]!.id)), "ok");
+		assert.equal(state.runs.length, 0, "no model call of the assistant's");
+		const [check] = record(chatId).assistantChecks!;
+		assert.equal(check!.origin, "learner");
+		assert.equal(check!.messageId, turn[0]!.id);
+		assert.deepEqual(check!.findings, [{ category: "comment", severity: "warning", summary: "标签 mid 和 D1/D2 重叠了", detail: location, figure: { language: "tikz", source: TIKZ, location } }]);
+		assert.equal(state.delivered.length, 1);
+		const note = state.delivered[0]!.content;
+		assert.ok(note.startsWith(LEARNER_COMMENT_NOTE_INTRO));
+		assert.ok(note.includes("1. (learner comment on a figure) 标签 mid 和 D1/D2 重叠了"));
+		assert.ok(note.includes(`Where: ${location}`));
+		assert.ok(note.includes("\\draw (0,0) to[V, l=$u_O=\\pm U_Z$] (0,3);"));
+		assert.equal(checker.list(chatId)![0]!.origin, "learner");
+	});
+
+	it("an unknown message, or one that is not the teacher's, is refused", async () => {
+		const chatId = session([learner("画电路"), prose(lesson)]);
+		const { checker } = harness();
+		assert.equal(await checker.comment(chatId, input("nope")), "not_found");
+		assert.equal(await checker.comment(chatId, input(record(chatId).messages[0]!.id)), "not_found");
+		assert.equal(await checker.comment("chat_missing", input("x")), "not_found");
+		assert.equal(record(chatId).assistantChecks, undefined);
+	});
+
+	it("with automatic turns off it is sent as the learner's own words", async () => {
+		const turn = [prose(lesson)];
+		const chatId = session([learner("画电路"), ...turn]);
+		const { checker, state } = harness({ automatic: false });
+		assert.equal(await checker.comment(chatId, input(turn[0]!.id)), "send");
+		assert.equal(state.delivered.length, 0);
+		assert.equal(assistantSendText([{ category: "comment", summary: "标签重叠了", detail: location }]), `标签重叠了\n\n(${location})`);
 	});
 });

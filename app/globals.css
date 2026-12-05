@@ -345,6 +345,23 @@ body {
 	width: 100% !important;
 }
 
+/* Figure comments (components/figure-comment.tsx): a crosshair over a
+ * figure in a message, and a dot where the learner clicked while the box is open. */
+[data-source-message-id] [data-figure-comment] {
+	cursor: crosshair;
+}
+[data-figure-comment-marker][data-active="true"]::after {
+	content: "";
+	position: absolute;
+	left: -5px;
+	top: -5px;
+	width: 10px;
+	height: 10px;
+	border-radius: 9999px;
+	background: var(--lh-info);
+	box-shadow: 0 0 0 2px var(--background);
+}
+
 /* TeX math inside Pele diagrams (Temml MathML Core): scoped strictly under
  * .pele-math so nothing leaks to global <math> elements. Uses OS OpenType
  * MATH fonts and inherits --pele-fg via currentColor. */

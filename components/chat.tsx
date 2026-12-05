@@ -39,6 +39,7 @@ import { SubagentSteerCard } from "@/components/artifacts/steer-card";
 import { AssistantCheckCard } from "@/components/artifacts/assistant-check-card";
 import { useAssistantChecks } from "@/components/use-assistant-checks";
 import { RenderFailureContext, createRenderFailureReporter } from "@/components/render-failure-report";
+import { FigureCommentContext, FigureCommentPopover, type FigureCommentTarget } from "@/components/figure-comment";
 import { assistantCheckAnchors, assistantSendText, emptyDockSelection, type AssistantCheckView } from "@/src/core";
 import { ChatSessionComposer } from "@/components/composer";
 import { useEnterSubmits } from "@/components/enter-submits";
@@ -1157,6 +1158,7 @@ export function Chat({
 	// The toolbar over the teacher's prose: Cite, and Ask (owner, 2026-12-05:
 	// answered in the side chat of the passage's segment, never the main one).
 	const [askTarget, setAskTarget] = useState<AskTarget | null>(null);
+	const [figureTarget, setFigureTarget] = useState<FigureCommentTarget | null>(null);
 	const askAction = useMemo(() => createAskTeacherAction({ chatId, open: setAskTarget }), [chatId]);
 	const selectionActions = useMemo(() => [citeAction, askAction], [citeAction, askAction]);
 	const router = useRouter();
@@ -1411,6 +1413,24 @@ export function Chat({
 			}}
 			onDismiss={async (finding) => { await assistantChecks.dismiss(check.id, finding.index); }} />
 	)) ?? null;
+	// A comment on a figure (components/figure-comment.tsx): Ask goes to the
+	// side chat of the figure's segment, opened at the click, quoting where it
+	// was; Fix is a check of its own on the assistant's card, redone at once.
+	const figureSegment = figureTarget ? sideSegmentId(nativeMessages, figureTarget.messageId) : undefined;
+	const figureAskBlocked = sideThread.state?.answering && sideThread.state.segmentId === figureSegment ? ASK_WAIT_FOR_SIDE_ANSWER : null;
+	const askAboutFigure = async (comment: string, target: FigureCommentTarget): Promise<boolean> => {
+		const opened = await openSideThread({ anchor: { kind: "element", element: target.marker }, passage: { text: target.location, sourceMessageId: target.messageId } });
+		if (!opened) return false;
+		void sideThread.ask(comment);
+		return true;
+	};
+	const fixFigure = async (comment: string, target: FigureCommentTarget): Promise<boolean> => {
+		const outcome = await assistantChecks.comment({ messageId: target.messageId, comment, figure: { language: target.language, source: target.source, location: target.location } });
+		if (outcome === "failed") return false;
+		if (outcome === "send" && checkSendBlocked === null) sendFromCheck(assistantSendText([{ category: "comment", summary: comment, detail: target.location }]));
+		return true;
+	};
+	const closeFigure = useCallback(() => setFigureTarget(null), []);
 	// A side correction changed the open question's options: the learner's
 	// choice no longer points where it did, so it is cleared once (the mark
 	// survives a reload) and the dock starts over from the rest of the draft.
@@ -2046,6 +2066,7 @@ ${draft}` : item.text);
 			}}
 		>
 		<RenderFailureContext.Provider value={reportRenderFailure}>
+		<FigureCommentContext.Provider value={setFigureTarget}>
 		<SessionMermaidContext.Provider
 			value={{
 				openMermaid: setMermaidFocus,
@@ -2724,6 +2745,8 @@ ${draft}` : item.text);
 				)}
 				<SelectionToolbar viewport={transcriptElement} actions={selectionActions} />
 				{askTarget && <AskTeacherPopover target={askTarget} blocked={askPopoverBlocked} onSend={sendSelectionQuestion} onClose={closeAsk} />}
+				{figureTarget && <FigureCommentPopover key={`${figureTarget.messageId}:${figureTarget.location}`} target={figureTarget} askBlocked={figureAskBlocked}
+					onAsk={askAboutFigure} onFix={fixFigure} onClose={closeFigure} />}
 				{citationEdit && (
 					<CitationCommentPopover
 						key={`${citationEdit.start}:${citationEdit.link}`}
@@ -2751,6 +2774,7 @@ ${draft}` : item.text);
 		</QuestionAttachmentRecordsContext.Provider>
 		</JobsContext.Provider>
 		</SessionMermaidContext.Provider>
+		</FigureCommentContext.Provider>
 		</RenderFailureContext.Provider>
 		{/* The BYOK setup flow (owner, 2026-09-22): one mount serves the
 		    persistent CTA, the refused-send interception, and the job cards'

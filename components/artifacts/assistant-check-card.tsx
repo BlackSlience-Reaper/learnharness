@@ -6,6 +6,7 @@ import { ASSISTANT_REPAIR_LIMIT, type AssistantCheckView, type AssistantFindingV
 import { MessageResponse } from "@/components/ai-elements/message";
 import { MarkdownDisplayOnlyContext } from "@/components/md-blocks";
 import { RenderFailureContext } from "@/components/render-failure-report";
+import { FigureCommentContext } from "@/components/figure-comment";
 
 /**
  * The teaching assistant's card: what it found when it checked a teacher
@@ -16,7 +17,8 @@ import { RenderFailureContext } from "@/components/render-failure-report";
  *   warning (amber): Redo now or Dismiss;
  *   tip (blue): Redo now, Redo next turn or Dismiss.
  * A redo is a note to the teacher, or, with a question open, a correction
- * made in place; the row says where it stands.
+ * made in place; the row says where it stands. The learner's own comment on
+ * a figure (Fix) is a row of its own, labelled as theirs, redone at once.
  */
 
 const SEVERITY: Record<AssistantSeverity, { label: string; color: string }> = {
@@ -25,10 +27,14 @@ const SEVERITY: Record<AssistantSeverity, { label: string; color: string }> = {
 	tip: { label: "Tip", color: "var(--lh-info)" },
 };
 
+/** The learner's own comment takes the severity's place. */
+const COMMENT_LABEL = { label: "Your comment", color: "var(--muted-foreground)" };
+
 const CATEGORY: Record<AssistantFindingView["category"], string> = {
 	render: "Did not render",
 	presentation: "Display",
 	content: "Content",
+	comment: "Figure",
 };
 
 const MANUAL_LINE: Record<NonNullable<AssistantCheckView["manual"]>, string> = {
@@ -54,7 +60,7 @@ function Finding({ finding, onRedo, onDismiss }: {
 }) {
 	const [busy, setBusy] = useState(false);
 	const [showOriginal, setShowOriginal] = useState(false);
-	const severity = SEVERITY[finding.severity];
+	const severity = finding.category === "comment" ? COMMENT_LABEL : SEVERITY[finding.severity];
 	const act = (work: () => Promise<void>) => () => {
 		setBusy(true);
 		void work().finally(() => setBusy(false));
@@ -139,6 +145,7 @@ export function AssistantCheckCard({ check, onRedo, onDismiss }: {
 	const waitingErrors = check.manual && check.findings.some((finding) => finding.severity === "error" && finding.status === "open");
 	return (
 		<RenderFailureContext.Provider value={null}>
+		<FigureCommentContext.Provider value={null}>
 		<MarkdownDisplayOnlyContext.Provider value={true}>
 		<div data-testid="assistant-check-card" data-check-id={check.id} className="my-3 space-y-3 rounded-xl border bg-card p-4 text-sm">
 			<div className="flex items-center gap-2 font-ui text-xs font-medium uppercase tracking-wide text-muted-foreground">
@@ -156,6 +163,7 @@ export function AssistantCheckCard({ check, onRedo, onDismiss }: {
 			)}
 		</div>
 		</MarkdownDisplayOnlyContext.Provider>
+		</FigureCommentContext.Provider>
 		</RenderFailureContext.Provider>
 	);
 }

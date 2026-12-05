@@ -10,6 +10,7 @@ import { ToolCallCard } from "@/components/artifacts/tool-call-card";
 import { DispatchCard } from "@/components/artifacts/dispatch-card";
 import { JobsContext } from "@/components/jobs-context";
 import { sourceMessageIdOf, useRenderFailureReport } from "@/components/render-failure-report";
+import { FigureCommentArea } from "@/components/figure-comment";
 
 /** The Markdown dispatch uses this same exclusive built-in language. */
 export const BUILTIN_MERMAID_LANGUAGE = "mermaid";
@@ -20,7 +21,7 @@ export function reservedToolRendererNames(): string[] {
 	return [...new Set([...Object.keys(artifactRenderers), ...QUESTION_TOOLS, "plan_init"])];
 }
 
-function RendererMount({ registration, mount, label, fallback, onFailure }: {
+function RendererMount({ registration, mount, label, fallback, onFailure, figure }: {
 	registration: CodeBlockRegistration | ToolRendererRegistration;
 	mount: PluginMount;
 	label: string;
@@ -28,6 +29,8 @@ function RendererMount({ registration, mount, label, fallback, onFailure }: {
 	/** Told the error the learner is shown and the message the block sits in
 	 *  (the render-failure report). */
 	onFailure?: (error: string, messageId: string | undefined) => void;
+	/** A static figure: once rendered, the learner can click it to comment. */
+	figure?: { language: string; source: string };
 }) {
 	const { manager } = usePlugins();
 	const container = useRef<HTMLDivElement>(null);
@@ -44,7 +47,8 @@ function RendererMount({ registration, mount, label, fallback, onFailure }: {
 		{failed && <p role="alert" className="text-xs text-destructive">{label}: {failure.error}</p>}
 		{fallback}
 	</>;
-	return <div ref={container} data-plugin-renderer={label} className="min-w-0" />;
+	const host = <div ref={container} data-plugin-renderer={label} className="min-w-0" />;
+	return figure ? <FigureCommentArea language={figure.language} source={figure.source}>{host}</FigureCommentArea> : host;
 }
 
 export function PluginCodeBlock({ language, source, meta, incomplete, fallback }: Omit<PluginCodeBlockProps, "signal"> & { fallback: ReactNode }) {
@@ -56,7 +60,8 @@ export function PluginCodeBlock({ language, source, meta, incomplete, fallback }
 	if (!registration) return <>{fallback}</>;
 	// A fence still being written is not a failure of the finished block.
 	return <RendererMount registration={registration} mount={mount} label={`Plugin code block (${language})`} fallback={fallback}
-		onFailure={report && !incomplete ? (error, messageId) => report({ kind: "code-block", language, source, error, ...(messageId ? { messageId } : {}) }) : undefined} />;
+		onFailure={report && !incomplete ? (error, messageId) => report({ kind: "code-block", language, source, error, ...(messageId ? { messageId } : {}) }) : undefined}
+		figure={incomplete ? undefined : { language, source }} />;
 }
 
 /** Preserve native text (and an honest image attachment note) when no details

@@ -5,7 +5,7 @@
  * and the wake pipeline.
  */
 
-import { ASSISTANT_CHECK_GRACE_MS, abortAssistantCheck, createAssistantChecker } from "../agent/subagents/assistant-checker.ts";
+import { ASSISTANT_CHECK_GRACE_MS, abortAssistantCheck, createAssistantChecker, type LearnerFigureComment } from "../agent/subagents/assistant-checker.ts";
 import type { AssistantCheckView, RenderFailure } from "../core/assistant-check.ts";
 import type { ChatKind } from "../core/contracts/chat.ts";
 import type { LhMessage } from "../core/native-messages.ts";
@@ -96,6 +96,11 @@ export function dismissAssistantFinding(chatId: string, checkId: string, finding
 /** The learner's Redo now / Redo next turn on one finding. */
 export function redoAssistantFinding(chatId: string, checkId: string, finding: number, when: "now" | "next-turn"): Promise<"ok" | "send" | "busy" | "not_found"> {
 	return checker.redo(chatId, checkId, finding, when);
+}
+
+/** The learner's comment on a figure, with Fix: redone at once. */
+export function commentOnFigure(chatId: string, input: LearnerFigureComment): Promise<"ok" | "send" | "not_found"> {
+	return checker.comment(chatId, input);
 }
 
 export { abortAssistantCheck };

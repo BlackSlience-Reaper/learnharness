@@ -7,6 +7,8 @@ import {
 	assistantCacheLifetime,
 	assistantCheckView,
 	assistantCorrectionNoteText,
+	LEARNER_COMMENT_CORRECTION_HEADER,
+	learnerComments,
 	assistantPromptBudget,
 	assistantRedoNoteText,
 	assistantSteerId,
@@ -115,6 +117,18 @@ export interface AssistantChecker {
 	 *  connection allows no automatic turn and nothing else can carry it, so
 	 *  the client sends it as the learner's own message. */
 	redo(chatId: string, checkId: string, finding: number, when: "now" | "next-turn"): Promise<"ok" | "send" | "busy" | "not_found">;
+	/** The learner clicked a figure in `messageId` and asked for a change: a
+	 *  check of its own (`origin: "learner"`), redone at once like a click on
+	 *  Redo now. `send`: as for redo. */
+	comment(chatId: string, input: LearnerFigureComment): Promise<"ok" | "send" | "not_found">;
+}
+
+export interface LearnerFigureComment {
+	/** The assistant message the figure is in. */
+	messageId: string;
+	/** The learner's words. */
+	comment: string;
+	figure: { language: string; source: string; location: string };
 }
 
 interface CheckRequest { turnIds: string[] }
@@ -342,6 +356,7 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 	/** The side correction: the conversation's model rewrites the broken parts
 	 *  of the teacher's messages since the learner spoke, in place. */
 	async function runCorrection(chatId: string, checkId: string, redoId: string, findings: readonly AssistantFinding[], background: boolean): Promise<void> {
+		const learner = learnerComments(findings);
 		const failed = (error: string) => {
 			const check = deps.chatStore.getChat(chatId)?.assistantChecks?.find((entry) => entry.id === checkId);
 			const redo = check && redosOf(check).find((entry) => entry.id === redoId);
@@ -357,7 +372,7 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 		const prompt = [
 			`Earlier conversation (context only):\n\n${earlier || "(none)"}`,
 			`Your messages since the learner last spoke (the targets):\n\n${correctionTargetsText(record.messages) || "(none)"}`,
-			`Problems the teaching assistant found:\n\n${assistantRedoNoteText({ kind: record.kind, findings, when: "now" }).split("\n\n").slice(1).join("\n\n")}`,
+			`${learner ? LEARNER_COMMENT_CORRECTION_HEADER : "Problems the teaching assistant found:"}\n\n${assistantRedoNoteText({ kind: record.kind, findings, when: "now" }).split("\n\n").slice(1).join("\n\n")}`,
 		].join("\n\n---\n\n");
 		const steps: CallUsage[] = [];
 		let submitted: TeacherCorrection;
@@ -411,7 +426,7 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 		saveRedo(chatId, checkId, {
 			...redo,
 			steerId: assistantSteerId(checkId, redoId),
-			content: assistantCorrectionNoteText(applied.edits, !!applied.optionsChanged),
+			content: assistantCorrectionNoteText(applied.edits, !!applied.optionsChanged, learner),
 			correction: { state: "done", edits: applied.edits, ...(applied.optionsChanged ? { optionsChanged: applied.optionsChanged } : {}), ...(reason ? { reason } : {}) },
 		});
 	}
@@ -486,6 +501,16 @@ export function createAssistantChecker(deps: AssistantCheckerDeps): AssistantChe
 			}));
 			emit("assistant-checks-changed", { chatId });
 			return "ok";
+		},
+		async comment(chatId, input) {
+			const record = deps.chatStore.getChat(chatId);
+			if (!record || record.kind === "intake" || !record.messages.some((message) => message.id === input.messageId && message.role === "assistant")) return "not_found";
+			const id = newId();
+			const finding: AssistantFinding = { category: "comment", severity: "warning", summary: input.comment, detail: input.figure.location, figure: { ...input.figure } };
+			const check: AssistantCheck = { id, messageId: input.messageId, at: now(), findings: [finding], origin: "learner" };
+			if (deps.chatStore.updateAssistantChecks(chatId, (checks) => [...checks, check]) === null) return "not_found";
+			emit("assistant-checks-changed", { chatId });
+			return startRedo(chatId, id, [0], "now", false);
 		},
 		async redo(chatId, checkId, finding, when) {
 			const record = deps.chatStore.getChat(chatId);

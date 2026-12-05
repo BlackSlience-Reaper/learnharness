@@ -17,6 +17,27 @@ export interface AssistantChecksView {
 	/** Redo one finding. `send`: nothing automatic may carry it, so the
 	 *  caller sends it as the learner's own message. */
 	redo(id: string, finding: number, when: "now" | "next-turn"): Promise<"ok" | "send" | "failed">;
+	/** The learner's comment on a figure, with Fix. `send` as for redo. */
+	comment(input: FigureCommentInput): Promise<"ok" | "send" | "failed">;
+}
+
+export interface FigureCommentInput {
+	messageId: string;
+	comment: string;
+	figure: { language: string; source: string; location: string };
+}
+
+async function postComment(chatId: string, input: FigureCommentInput): Promise<"ok" | "send" | "failed"> {
+	try {
+		const res = await fetch(`/api/chats/${encodeURIComponent(chatId)}/assistant-checks`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ op: "comment", ...input }),
+		});
+		if (!res.ok) return "failed";
+		const body = (await res.json().catch(() => ({}))) as { send?: boolean };
+		return body.send ? "send" : "ok";
+	} catch { return "failed"; }
 }
 
 async function readChecks(chatId: string): Promise<AssistantCheckView[] | null> {
@@ -66,6 +87,12 @@ export function useAssistantChecks(chatId: string): AssistantChecksView {
 		return !result.ok ? "failed" as const : result.send ? "send" as const : "ok" as const;
 	}, [refresh]);
 
+	const comment = useCallback(async (input: FigureCommentInput) => {
+		const result = await postComment(current.current, input);
+		void refresh();
+		return result;
+	}, [refresh]);
+
 	// Another session's cards never show while this one's are being read.
-	return { checks: state.chatId === chatId ? state.checks : [], dismiss, redo };
+	return { checks: state.chatId === chatId ? state.checks : [], dismiss, redo, comment };
 }

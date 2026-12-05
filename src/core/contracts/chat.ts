@@ -337,8 +337,10 @@ export interface AssistantFinding {
 	/** `render`: a block (diagram, formula, code block) the app failed to
 	 * render, so the learner saw an error and the raw source.
 	 * `presentation`: something shows broken although nothing reported an error.
-	 * `content`: the teaching itself is wrong. */
-	category: "render" | "presentation" | "content";
+	 * `content`: the teaching itself is wrong.
+	 * `comment`: the learner clicked a figure and asked for a change
+	 * (owner, 2026-12-05); `summary` is their words, `detail` the place. */
+	category: "render" | "presentation" | "content" | "comment";
 	/** Picked by the assistant; a recorded render failure it gave no
 	 * diagnosis for is an `error`. Absent on checks saved before severities. */
 	severity?: AssistantSeverity;
@@ -350,6 +352,9 @@ export interface AssistantFinding {
 	/** The recorded render failure a `render` finding is about: its note to
 	 * the teacher quotes the error and the source. */
 	failure?: { kind: "code-block" | "mermaid" | "math"; language?: string; source: string; error: string };
+	/** The figure a `comment` is about: its fence language, its source, and
+	 * where on it the learner clicked, in words. */
+	figure?: { language: string; source: string; location: string };
 	/** When the learner dismissed this finding (ISO). */
 	dismissedAt?: string;
 }
@@ -408,6 +413,8 @@ export interface AssistantCheck {
 	/** ISO time. */
 	at: string;
 	findings: AssistantFinding[];
+	/** `learner`: the learner's own comment on a figure, not the assistant's check. */
+	origin?: "learner";
 	/** The render failures this check covered, each as
 	 * `<block fingerprint>@<id of the message that shows it>`, so the same
 	 * block reported again (a reload renders it again) is not handled twice,

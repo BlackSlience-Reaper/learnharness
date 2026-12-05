@@ -38,6 +38,7 @@ import {
 } from "streamdown";
 import type { ExtraProps } from "streamdown";
 import { MERMAID_FONT_SIZE, renderMermaid } from "@/components/mermaid-render";
+import { FigureCommentArea } from "@/components/figure-comment";
 import { MermaidError } from "@/components/mermaid-error";
 import { blurAfterPointerClick } from "@/components/focus-hygiene";
 import { chartSize, useChartFont, useSessionMermaid } from "@/components/session-overlay";
@@ -179,12 +180,14 @@ function MermaidInline({ chart }: { chart: string }) {
 		// data-streamdown="mermaid" keeps the house CSS hook (the svg
 		// width/max-width rules in globals.css) alive for this app-owned block.
 		<div data-testid="md-mermaid" data-streamdown="mermaid" className="group/md relative my-4">
-			<div
-				ref={holderRef}
-				className="mx-auto flex w-full justify-center"
-				style={capEm === null ? undefined : { maxWidth: `${capEm}em` }}
-				dangerouslySetInnerHTML={{ __html: svg ?? "" }}
-			/>
+			<FigureCommentArea language="mermaid" source={chart}>
+				<div
+					ref={holderRef}
+					className="mx-auto flex w-full justify-center"
+					style={capEm === null ? undefined : { maxWidth: `${capEm}em` }}
+					dangerouslySetInnerHTML={{ __html: svg ?? "" }}
+				/>
+			</FigureCommentArea>
 			{!displayOnly && <div className="absolute top-0 right-0 flex items-start gap-0.5">
 				<CopyCorner getText={() => chart} label="Copy diagram source" />
 				{overlay && (
