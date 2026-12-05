@@ -49,7 +49,7 @@ export interface RunContext {
 	checksAt: (index: number) => readonly RunCheck[] | undefined;
 	/** A question call shown as the malformed-question retry card. */
 	malformed: (part: LhViewPart) => boolean;
-	/** A later turn has started a question: every answered question here may fold. */
+	/** A later message holds an answered question: every answer here may fold. */
 	laterQuestion: boolean;
 	/** This message is the turn still streaming (its last part may be the
 	 *  group's live tail: a question or a card tool still being written). */
@@ -111,33 +111,30 @@ export function isQuestionPart(part: LhViewPart): boolean {
 	return !!part.pluginQuestion || (part.type.startsWith("tool-") && (QUESTION_TOOLS as readonly string[]).includes(part.type.slice("tool-".length)));
 }
 
-/** Per message: whether a later teacher message starts a question. */
+/** An answered question: its graded record is what the learner looks at. */
+const isAnsweredQuestion = (part: LhViewPart) => isQuestionPart(part) && part.state === "output-available";
+
+/** Per message: whether a later teacher message holds an answered question. */
 export function laterQuestionFlags(messages: ReadonlyArray<{ role: string; parts: readonly LhViewPart[] }>): boolean[] {
 	const flags: boolean[] = new Array(messages.length).fill(false);
 	let later = false;
 	for (let i = messages.length - 1; i >= 0; i--) {
 		flags[i] = later;
 		const message = messages[i]!;
-		if (message.role === "assistant" && message.parts.some(isQuestionPart)) later = true;
+		if (message.role === "assistant" && message.parts.some(isAnsweredQuestion)) later = true;
 	}
 	return flags;
 }
 
 /** The roles of a message's parts plus its end (index parts.length), where
- *  the checks on the turn's last step sit. A question the learner just
- *  answered stays outside the groups until the next question starts, in a
- *  later step or a later turn (owner, 2026-12-05); questions posed in the
- *  same step do not fold each other. */
+ *  the checks on the turn's last step sit. The question the learner answered
+ *  last stays outside the groups, so its result stays in view, until the
+ *  next question is answered (owner, 2026-12-05: "刚回答完的题目不要立刻收进去，
+ *  我还要看结果呢"); every earlier answer folds. */
 export function runRoles(parts: readonly LhViewPart[], ctx: RunContext): RunRole[] {
 	const roles = [...parts.map((part, index) => runRole(part, index, ctx)), boundaryRole(parts.length, ctx)];
-	let laterStep = ctx.laterQuestion;
-	let thisStep = false;
-	for (let index = parts.length - 1; index >= 0; index--) {
-		const part = parts[index]!;
-		if (roles[index] === "question" && !laterStep) roles[index] = "break";
-		if (isQuestionPart(part)) thisStep = true;
-		if (part.type === "step-start") { laterStep ||= thisStep; thisStep = false; }
-	}
+	const newest = ctx.laterQuestion ? -1 : roles.lastIndexOf("question");
+	if (newest !== -1) roles[newest] = "break";
 	// The live tail (owner, 2026-12-05): a card tool still being written
 	// rides in the group so its header can say "Drawing"; once the card has
 	// something to show, it leaves as before.
