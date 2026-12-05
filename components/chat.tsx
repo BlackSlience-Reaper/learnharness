@@ -3331,8 +3331,10 @@ export function DockOverlay({
 	// the far side and the figures take both flanks' width — which can fit
 	// them beside the card in windows where one flank alone could not.
 	// Folding the question or showing the plan again recentres the card.
+	// A session with no plan yet (the probe phase) has nothing in the other
+	// flank, so it is side by side too (owner, 2026-12-05).
 	const wideFlankW = 2 * flankW + 2 * MARGIN_GAP;
-	const sideBySide = planHidden && !!attachmentSide && expanded && flankW > -2 * MARGIN_GAP && wideFlankW >= MARGIN_MIN_W;
+	const sideBySide = (planHidden || !plan) && !!attachmentSide && expanded && flankW > -2 * MARGIN_GAP && wideFlankW >= MARGIN_MIN_W;
 	// CENTRED PAIR (owner, 2026-12-04): figures narrower than the wide flank
 	// left its far end empty — card at one edge, figures mid-band. The flank
 	// keeps its full-width box (the figures' max width, so their measured
