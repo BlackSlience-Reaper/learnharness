@@ -24,7 +24,7 @@ import {
 	ConversationEmptyState,
 	ConversationScrollButton,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent, MessageResponse } from "@/components/ai-elements/message";
+import { Message, MessageContent } from "@/components/ai-elements/message";
 import { PathText } from "@/components/file-path-chip";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-elements/reasoning";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -34,6 +34,7 @@ import { ToolRunRows } from "@/components/tool-run-group";
 import { laterQuestionFlags } from "@/components/tool-run-groups";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
+import { TranscriptRefsProvider, TranscriptText } from "@/components/transcript-refs";
 import { markAnswerFresh } from "@/components/fresh-answers";
 import { MalformedQuestion } from "@/components/malformed-question";
 import { SubagentSteerCard } from "@/components/artifacts/steer-card";
@@ -2250,7 +2251,7 @@ ${draft}` : item.text);
 							{/* The top of the transcript: shown once the older rows are in. */}
 							{memorySnapshot && renderFrom === 0 && <MemorySnapshotCard snapshot={memorySnapshot} />}
 
-							{messages.map((m, mi) =>
+							<TranscriptRefsProvider record={nativeMessages} view={messages}>{messages.map((m, mi) =>
 								mi < renderFrom ? null : m.role === "user" && isSubagentSteer(m) ? (
 									// Sub-agent delivery (wake-pipeline steer): NO message bubble — the
 									// artifact card sits in the transcript column directly, full width
@@ -2419,7 +2420,7 @@ ${draft}` : item.text);
 															<div key={part.id || pi} id={anchor} data-source-message-id={sourceId ?? undefined} className="lh-source-passage">
 																{/* Only the message still streaming is unfinished: its
 																    trailing open fence shows source, never a compile. */}
-																<MessageResponse isAnimating={sourceId !== null && sourceId === streamingMessageId}>{part.text}</MessageResponse>
+																<TranscriptText isAnimating={sourceId !== null && sourceId === streamingMessageId}>{part.text}</TranscriptText>
 															</div>
 														);
 													}
@@ -2480,7 +2481,7 @@ ${draft}` : item.text);
 									</Message>
 									)}
 								</Fragment>
-							))}
+							))}</TranscriptRefsProvider>
 
 							{/* THE placeholder, ACTION-gated (owner, optimistic round
 							    3, 2026-10-02): spinner + shimmered Thinking… from the

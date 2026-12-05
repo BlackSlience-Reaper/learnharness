@@ -53,6 +53,7 @@ import { compactAnswerForModel, type QuestionAnswerData } from "./question-core.
 import { activeCompactionOf, keptIndexFor } from "./compaction.ts";
 import { parseQuestionInput } from "./tool-parts.ts";
 import { expandCitationsForModel } from "./citations.ts";
+import { refLabelNote, transcriptRefsOf } from "./transcript-refs.ts";
 import { readPluginQuestionMessageAnnotation, readPluginQuestionAnswer, readPluginQuestionCancellation, samePluginQuestionOccurrence, type PluginQuestionAnnotationRead, type PluginQuestionOccurrence, type PluginQuestionOccurrenceMap, type PluginQuestionSnapshot } from "./plugin-questions.ts";
 
 /** The hard-invariant wording for an aborted turn's unanswered calls —
@@ -696,6 +697,16 @@ function expandUserCitations(message: UserMessage): UserMessage {
 	return { ...message, content: message.content.map((block) => (block.type === "text" ? { ...block, text: expandCitationsForModel(block.text) } : block)) };
 }
 
+/** A delivered demo/figure's marker text with its reference label. */
+function withRefLabel(text: string, label: string | undefined): string {
+	return label ? `${text}\n\n${refLabelNote(label)}` : text;
+}
+
+/** A shown image's or answered question's result with its reference label. */
+function withResultRefLabel(result: ToolResultMessage, label: string | undefined): ToolResultMessage {
+	return label ? { ...result, content: [...result.content, { type: "text", text: refLabelNote(label) }] } : result;
+}
+
 /**
  * AgentMessage[] → the provider wire (the agent's convertToLlm — required
  * by pi-agent-core's loop config, the ONE place model-facing decisions
@@ -750,6 +761,9 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 	// context.systemPrompt + context.tools around its projection.
 	const leading =
 		(messages[0] as { role?: string } | undefined)?.role === "system" ? (messages[0] as Message) : null;
+	// Reference labels (core/transcript-refs.ts): numbered over the whole
+	// record, before the cut, so a label never shifts as history compacts.
+	const refLabels = new Map(transcriptRefsOf(lhMessages).map((ref) => [ref.key, ref.label]));
 	const out: Message[] = [];
 	if (leading) out.push(leading);
 	if (head) out.push(head);
@@ -771,7 +785,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 			out.push({
 				role: "user",
 				content: problemSubmission ? nativeAnswerContent(marker.content, { answer: problemSubmission.images?.submission, thinking: problemSubmission.images?.thinking })
-					: [{ type: "text", text: marker.customType === "practice-thinking" || marker.customType === "side-question" ? expandCitationsForModel(marker.content) : marker.content }, ...(marker.customType === "practice-thinking"
+					: [{ type: "text", text: marker.customType === "practice-thinking" || marker.customType === "side-question" ? expandCitationsForModel(marker.content) : withRefLabel(marker.content, marker.customType === "subagent-steer" ? refLabels.get(marker.id) : undefined) }, ...(marker.customType === "practice-thinking"
 						? (marker.details as { images?: ImageContent[] } | null)?.images ?? [] : [])],
 				timestamp: marker.timestamp,
 			});
@@ -781,7 +795,7 @@ export function toLlmMessages(messages: readonly AgentMessage[]): Message[] {
 		const { id: _id, cliContextWindow: _cliContextWindow, lhQuestions: _lhQuestions, lhQuestionOccurrence: _lhQuestionOccurrence, lhSeams: _lhSeams, lhRefusal: _lhRefusal, ...native } = m as LhMessage;
 		// Learner citations are links in the record; the wire carries them
 		// expanded (core/citations.ts) — the one model-facing rewrite.
-		out.push(role === "user" ? expandUserCitations(native as UserMessage) : (native as Message));
+		out.push(role === "user" ? expandUserCitations(native as UserMessage) : role === "toolResult" ? withResultRefLabel(native as ToolResultMessage, refLabels.get((native as ToolResultMessage).toolCallId)) : (native as Message));
 		// Repair unanswered calls from completed generations, not calls in
 		// failed generations. Pi filters error/aborted assistants itself;
 		// adding results for their unexecuted calls would leave orphans.
