@@ -36,16 +36,17 @@ export function ToolRunGroup({ summary, liveLabel, startedAt, children }: {
 }) {
 	const [open, setOpen] = useState(false);
 	return (
-		<div data-testid="tool-run-group" className="my-1 w-full max-w-2xl">
+		<div data-testid="tool-run-group" className="my-1 w-full max-w-3xl">
 			<button
 				type="button"
 				aria-expanded={open}
 				onClick={(event) => { setOpen((v) => !v); blurAfterPointerClick(event); }}
-				className="flex w-full min-w-0 cursor-pointer select-none items-center gap-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+				className="flex w-full min-w-0 cursor-pointer select-none items-center gap-2 text-left text-sm text-muted-foreground transition-colors hover:text-foreground"
 			>
 				{liveLabel ? <>
 					<BrailleSpinner label={liveLabel} />
-					<Shimmer duration={1} className="min-w-0 truncate text-xs">{liveLabel}</Shimmer>
+					{/* A slow, narrow shimmer (owner, 2026-12-05: the fast wide one was too strong). */}
+					<Shimmer duration={3} spread={0.4} className="min-w-0 truncate text-sm">{liveLabel}</Shimmer>
 					{startedAt !== undefined && <Elapsed since={startedAt} />}
 				</> : summary && <span data-testid="tool-run-summary" className="truncate">{summary}</span>}
 				<ChevronRight aria-hidden className={`size-3 shrink-0 opacity-50 transition-transform ${open ? "rotate-90" : ""}`} />
