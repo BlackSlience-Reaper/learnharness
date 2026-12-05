@@ -11,6 +11,8 @@
  */
 
 import { QUESTION_TOOLS, toolActivityLabel } from "@/src/core";
+import { hasToolRowWords, toolRowWords } from "@/components/tool-row-words";
+import { thinkingPreview } from "@/components/thinking-preview";
 import type { LhViewPart } from "@/src/core";
 
 /** Built-in tools whose transcript row is the plain one-line tool card. */
@@ -195,7 +197,7 @@ function strandCount(part: LhViewPart): number {
  *  past the third, "and N more actions" (N = the rows behind the hidden
  *  phrases). `skipLast`: the last row is still being written (the live
  *  label names it), so it is not counted. */
-export function runSummary(items: readonly RunItem[], skipLast = false): string {
+export function runSummary(items: readonly RunItem[], skipLast = false, thoughtMs?: number): string {
 	const tally = new Map<string, { count: number; rows: number; phrase: (count: number) => string }>();
 	const verdicts = new Map<Verdict, number>();
 	const add = (key: string, phrase: (count: number) => string, count = 1, rows = count) => {
@@ -209,7 +211,9 @@ export function runSummary(items: readonly RunItem[], skipLast = false): string 
 		if (part?.state === "input-streaming") continue;
 		const tool = part?.type.startsWith("tool-") ? part.type.slice("tool-".length) : "";
 		switch (role) {
-			case "thinking": add("thinking", (n) => `thought${times(n)}`); break;
+			// "Thought for 2m 34s" (owner, 2026-12-05): the time of the steps
+			// that thought; plain "thought" when no step saved its duration.
+			case "thinking": add("thinking", (n) => thoughtMs !== undefined ? `thought for ${formatElapsed(thoughtMs)}` : `thought${times(n)}`); break;
 			case "retry": add("retry", (n) => `retried ${n === 1 ? "once" : `${n} times`}`); break;
 			case "tool": add(`tool:${tool}`, (n) => toolPhrase(tool, n)); break;
 			case "plan":
@@ -273,13 +277,59 @@ export function answerVerdict(output: unknown): Verdict | null {
 	return answer.correct ? "correct" : "incorrect";
 }
 
-/** What a group still being written is doing: its last row while that row
- *  is the turn's streaming tail. */
-export function runLiveLabel(last: LhViewPart | undefined): string | null {
-	if (!last) return null;
-	if (last.type === "reasoning") return "Thinking…";
-	if (last.type.startsWith("tool-") && last.state === "input-streaming") return toolActivityLabel(last.type.slice("tool-".length));
-	return null;
+/** What a group still being written is doing, for its live header (owner,
+ *  2026-12-05: "like Claude"): a thought shows its first line, a tool still
+ *  being written or running says what it acts on ("Reading notes.md");
+ *  otherwise the teacher is on its way to the next step. */
+export function runLiveLabel(last: LhViewPart | undefined): string {
+	// The thought's first line as it streams (owner, 2026-12-05); "Thinking"
+	// until it has words.
+	if (last?.type === "reasoning") return thinkingPreview(typeof last.text === "string" ? last.text : "") || "Thinking";
+	if (last?.type.startsWith("tool-") && (last.state === "input-streaming" || last.state === "input-available")) {
+		const tool = last.type.slice("tool-".length);
+		if (!hasToolRowWords(tool)) return toolActivityLabel(tool).replace(/…$/, "");
+		const { verb, target } = toolRowWords(tool, last.input, true);
+		return target ? `${verb} ${target}` : verb;
+	}
+	return "Thinking";
+}
+
+/** The saved message the group's first row belongs to: its step's start
+ *  time is when the group began. Every message's rows open with a
+ *  step-start carrying its id, so looking back always finds one. */
+export function runMessageId(parts: readonly LhViewPart[], first: number): string | undefined {
+	for (let index = Math.min(first, parts.length - 1); index >= 0; index--) {
+		const id = parts[index]?.sourceMessageId;
+		if (id) return id;
+	}
+	return undefined;
+}
+
+/** How long the group's thinking took: the summed durations of the saved
+ *  steps that hold its thoughts, each step once. Undefined when none of
+ *  them saved a duration (older turns, a step still streaming). */
+export function runThoughtMs(parts: readonly LhViewPart[], indices: readonly number[], durationOf: (messageId: string) => number | undefined): number | undefined {
+	const steps = new Set<string>();
+	for (const index of indices) {
+		if (parts[index]?.type !== "reasoning") continue;
+		const id = runMessageId(parts, index);
+		if (id) steps.add(id);
+	}
+	let total: number | undefined;
+	for (const id of steps) {
+		const ms = durationOf(id);
+		if (ms !== undefined) total = (total ?? 0) + ms;
+	}
+	return total;
+}
+
+/** A timer or duration: 18s, 2m 34s, 1h 3m. */
+export function formatElapsed(ms: number): string {
+	const seconds = Math.max(0, Math.floor(ms / 1000));
+	if (seconds < 60) return `${seconds}s`;
+	const minutes = Math.floor(seconds / 60);
+	if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
+	return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 /** PluginToolRenderer's dispatch rule: an accepted background call shows

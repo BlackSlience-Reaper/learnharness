@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useContext, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { Shimmer } from "@/components/ai-elements/shimmer";
@@ -10,12 +10,30 @@ import { usePlugins } from "@/components/plugins";
 import { reservedToolRendererNames } from "@/components/plugin-renderers";
 import type { LhViewPart } from "@/src/core";
 import { InToolRunGroupContext } from "@/components/thinking-preview";
-import { groupToolRuns, pluginCallDispatched, runLiveLabel, runRoles, runSummary, type RunCheck, type RunContext } from "@/components/tool-run-groups";
+import { formatElapsed, groupToolRuns, pluginCallDispatched, runLiveLabel, runMessageId, runRoles, runSummary, runThoughtMs, type RunCheck, type RunContext } from "@/components/tool-run-groups";
+
+/** The time since `since` (ms), ticking each second. */
+function Elapsed({ since }: { since: number }) {
+	const [now, setNow] = useState(() => Date.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(timer);
+	}, []);
+	return <span data-testid="tool-run-elapsed" className="shrink-0 tabular-nums">{formatElapsed(now - since)}</span>;
+}
 
 /** One collapsed group: the summary row; open, the rows as they render on
  *  their own, in one rounded box with a hairline between rows, like
- *  Claude's (owner, 2026-12-05). Always starts collapsed. */
-export function ToolRunGroup({ summary, liveLabel, children }: { summary: string; liveLabel: string | null; children: ReactNode }) {
+ *  Claude's (owner, 2026-12-05). Always starts collapsed. While it is the
+ *  turn's live tail the header says what is happening now and for how long
+ *  ("Reading notes.md 1m 12s"); once done, the summary. */
+export function ToolRunGroup({ summary, liveLabel, startedAt, children }: {
+	summary: string;
+	liveLabel: string | null;
+	/** When the group's first step started (ms): the live timer counts from it. */
+	startedAt?: number;
+	children: ReactNode;
+}) {
 	const [open, setOpen] = useState(false);
 	return (
 		<div data-testid="tool-run-group" className="my-1 w-full max-w-2xl">
@@ -25,11 +43,11 @@ export function ToolRunGroup({ summary, liveLabel, children }: { summary: string
 				onClick={(event) => { setOpen((v) => !v); blurAfterPointerClick(event); }}
 				className="flex w-full min-w-0 cursor-pointer select-none items-center gap-2 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
 			>
-				{summary && <span data-testid="tool-run-summary" className="truncate">{summary}</span>}
-				{liveLabel && <>
+				{liveLabel ? <>
 					<BrailleSpinner label={liveLabel} />
-					<Shimmer duration={1} className="shrink-0 text-xs">{liveLabel}</Shimmer>
-				</>}
+					<Shimmer duration={1} className="min-w-0 truncate text-xs">{liveLabel}</Shimmer>
+					{startedAt !== undefined && <Elapsed since={startedAt} />}
+				</> : summary && <span data-testid="tool-run-summary" className="truncate">{summary}</span>}
 				<ChevronRight aria-hidden className={`size-3 shrink-0 opacity-50 transition-transform ${open ? "rotate-90" : ""}`} />
 			</button>
 			{/* A row that renders nothing is an empty wrapper: hidden, and no
@@ -47,11 +65,13 @@ export function ToolRunGroup({ summary, liveLabel, children }: { summary: string
  *  `rows` is chat.tsx's own rendering of each part, index-aligned with
  *  `parts`; `renderChecks` draws the teaching-assistant checks placed at a
  *  boundary (parts.length: the turn's end). */
-export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderChecks, malformed, laterQuestion }: {
+export function ToolRunRows({ parts, rows, live, stepTime, stepCarries, checksAt, renderChecks, malformed, laterQuestion }: {
 	parts: readonly LhViewPart[];
 	rows: readonly ReactNode[];
 	/** This message is the turn still streaming. */
 	live: boolean;
+	/** A saved message's step: when it started and, once done, how long it took (ms). */
+	stepTime?: (messageId: string) => { startedAt: number; durationMs?: number } | undefined;
 	stepCarries: RunContext["stepCarries"];
 	checksAt: (index: number) => readonly RunCheck[] | undefined;
 	renderChecks: (index: number) => ReactNode;
@@ -77,11 +97,14 @@ export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderCh
 		if (row.kind === "part") return single(row.index);
 		const lastIndex = row.indices[row.indices.length - 1]!;
 		const liveLabel = live && lastIndex === end - 1 ? runLiveLabel(parts[lastIndex]) : null;
+		const firstMessage = liveLabel !== null ? runMessageId(parts, row.indices[0]!) : undefined;
 		const items = row.indices.map((index) => ({
 			role: roles[index]!, part: parts[index], checks: roles[index] === "check" ? checksAt(index) : undefined,
 		}));
 		return (
-			<ToolRunGroup key={`run-${row.indices[0]}`} summary={runSummary(items, liveLabel !== null)} liveLabel={liveLabel}>
+			<ToolRunGroup key={`run-${row.indices[0]}`} liveLabel={liveLabel}
+				summary={runSummary(items, liveLabel !== null, runThoughtMs(parts, row.indices, (id) => stepTime?.(id)?.durationMs))}
+				startedAt={firstMessage ? stepTime?.(firstMessage)?.startedAt : undefined}>
 				{row.indices.map((index) => {
 					// A boundary inside a group is just its checks: the step
 					// hairlines go, the rows stack as one list.

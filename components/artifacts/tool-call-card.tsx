@@ -2,11 +2,12 @@
 
 import { ChevronRight } from "lucide-react";
 import type { ArtifactPartProps } from "@/src/core";
+import { toolRowWords } from "@/components/tool-row-words";
 
 /**
  * The generic tool-call card (sources v1, 2026-09-19): a quiet, collapsed
- * one-liner per synchronous tool call — the tool name plus the headline
- * argument — expandable to the full input and output. The user's spec:
+ * one-liner per synchronous tool call — a verb plus what it acted on
+ * ("Read  notes.md", components/tool-row-words.ts) — expandable to the full input and output. The user's spec:
  * "at least the tool name; for read, the file name; everything collapsed
  * by default; not distracting — background stuff." Unregistered tools
  * still render nothing (chat.tsx's registry default); this card is only
@@ -21,29 +22,6 @@ interface ToolCallPart {
 	input?: unknown;
 	output?: unknown;
 	errorText?: string;
-}
-
-/** The collapsed headline argument per tool: path for read/ls/show_image, pattern for
- *  find/grep — shown as given, never resolved (the absolute path lands in
- *  the expanded view when present in the output). */
-function headlineArg(tool: string, input: unknown): string {
-	const inp = (input ?? {}) as Record<string, unknown>;
-	if (tool === "read" || tool === "ls" || tool === "show_image") {
-		const p = typeof inp.path === "string" && inp.path.length > 0 ? inp.path : "~";
-		return p;
-	}
-	if (typeof inp.pattern === "string") return inp.pattern;
-	// list_propositions: the session id is the call's subject — the
-	// collapsed line reads "list_propositions chat_…". Shown as given
-	// (the id is exactly what list_sessions reported to the model).
-	if (tool === "list_propositions" && typeof inp.session === "string" && inp.session.length > 0) {
-		return inp.session;
-	}
-	// memory_read: the topic it opened; a bare call reads the index.
-	if (tool === "memory_read") {
-		return typeof inp.topic === "string" && inp.topic.trim().length > 0 ? inp.topic : "index";
-	}
-	return "";
 }
 
 /** Render a tool result body: plain strings verbatim, image-bearing read
@@ -68,20 +46,19 @@ function outputText(output: unknown): string | null {
 export function ToolCallCard({ part }: ArtifactPartProps) {
 	const p = part as ToolCallPart;
 	const tool = p.type.replace(/^tool-/, "");
-	const arg = headlineArg(tool, p.input);
 	const out = outputText(p.output);
 	const failed = p.state === "output-error" || typeof p.errorText === "string";
+	// "Verb  target", like Claude (owner, 2026-12-05): present tense while it runs.
+	const { verb, target } = toolRowWords(tool, p.input, !failed && p.state !== "output-available");
 	return (
 		<details
 			data-testid="tool-call-card"
 			data-tool={tool}
 			className="group my-1 w-full max-w-2xl select-none"
 		>
-			<summary className="flex cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
-				<span className={`font-medium uppercase tracking-wide ${failed ? "text-error" : ""}`}>
-					{tool}
-				</span>
-				{arg && <span className="truncate">{arg}</span>}
+			<summary className="flex min-w-0 cursor-pointer list-none items-center gap-2 text-xs text-muted-foreground [&::-webkit-details-marker]:hidden">
+				<span data-testid="tool-call-verb" className={`shrink-0 ${failed ? "text-error" : ""}`}>{verb}</span>
+				{target && <span data-testid="tool-call-target" className="truncate text-foreground">{target}</span>}
 				<ChevronRight className="size-3 shrink-0 opacity-50 transition-transform group-open:rotate-90" />
 			</summary>
 			<div className="mt-2 space-y-2 rounded-xl border bg-card p-3 text-xs">

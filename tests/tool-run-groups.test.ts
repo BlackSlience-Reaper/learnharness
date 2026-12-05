@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LhViewPart } from "../src/core/view.ts";
-import { answerVerdict, groupToolRuns, laterQuestionFlags, pluginCallDispatched, runLiveLabel, runRole, runRoles, runSummary, type RunCheck, type RunContext, type RunItem } from "../components/tool-run-groups.ts";
+import { answerVerdict, formatElapsed, groupToolRuns, laterQuestionFlags, pluginCallDispatched, runLiveLabel, runMessageId, runRole, runThoughtMs, runRoles, runSummary, type RunCheck, type RunContext, type RunItem } from "../components/tool-run-groups.ts";
 
 const ctx = (over: Partial<RunContext> = {}): RunContext => ({
 	reserved: new Set(["demo", "visual", "show_image", "memory_commit", "research", "pdf", "probe_done", "quiz", "probe", "explain", "plan_init", "offer_practice"]),
@@ -117,9 +117,45 @@ describe("turn groups", () => {
 		assert.equal(runSummary(items([tool("read"), running])), "Read 1 file");
 		assert.equal(runSummary(items([running])), "");
 		assert.equal(runSummary(items([tool("read"), think()]), true), "Read 1 file");
-		assert.equal(runLiveLabel(running), "Reading memory…");
-		assert.equal(runLiveLabel(think()), "Thinking…");
-		assert.equal(runLiveLabel(tool("read")), null);
+		assert.equal(runLiveLabel(running), "Reading memory index");
+	});
+
+	it("say what is happening now in the live header, like Claude", () => {
+		// A thought shows its first line as it streams; "Thinking" before it has words.
+		assert.equal(runLiveLabel(think({ text: "**First** I look at the rectifier.\nThen more." })), "First I look at the rectifier.");
+		assert.equal(runLiveLabel(think({ text: "" })), "Thinking");
+		assert.equal(runLiveLabel(tool("read", "input-available", { input: { path: "notes.md" } })), "Reading notes.md");
+		assert.equal(runLiveLabel(tool("grep", "input-streaming", { input: { pattern: "ripple" } })), "Searching ripple");
+		assert.equal(runLiveLabel(tool("list_sessions", "input-available")), "Listing sessions");
+		assert.equal(runLiveLabel(tool("demo", "input-streaming")), "Building a demo");
+		assert.equal(runLiveLabel(tool("quiz", "input-streaming")), "Writing a question");
+		// A finished call or a step boundary: on the way to the next step.
+		assert.equal(runLiveLabel(tool("read")), "Thinking");
+		assert.equal(runLiveLabel(step), "Thinking");
+		assert.equal(runLiveLabel(undefined), "Thinking");
+	});
+
+	it("time the live group from its first step's start", () => {
+		const parts: LhViewPart[] = [{ type: "step-start", sourceMessageId: "m1" }, think(), tool("read"), { type: "step-start", sourceMessageId: "m2" }, think()];
+		assert.equal(runMessageId(parts, 1), "m1");
+		assert.equal(runMessageId(parts, 4), "m2");
+		assert.equal(runMessageId([think()], 0), undefined);
+		assert.equal(formatElapsed(0), "0s");
+		assert.equal(formatElapsed(18_400), "18s");
+		assert.equal(formatElapsed(154_000), "2m 34s");
+		assert.equal(formatElapsed(3_780_000), "1h 3m");
+		assert.equal(formatElapsed(-5), "0s");
+	});
+
+	it("say how long the group thought: the steps holding its thoughts, each once", () => {
+		const parts: LhViewPart[] = [{ type: "step-start", sourceMessageId: "m1" }, think(), think(), tool("read"), { type: "step-start", sourceMessageId: "m2" }, tool("ls"), { type: "step-start", sourceMessageId: "m3" }, think()];
+		const durations: Record<string, number> = { m1: 12_000, m2: 99_000, m3: 6_400 };
+		assert.equal(runThoughtMs(parts, parts.map((_, i) => i), (id) => durations[id]), 18_400);
+		assert.equal(runThoughtMs(parts, [5], (id) => durations[id]), undefined, "no thought in the group");
+		assert.equal(runThoughtMs(parts, [1], () => undefined), undefined, "no saved duration");
+		assert.equal(runSummary(items([think(), tool("read")]), false, 18_400), "Thought for 18s, read 1 file");
+		assert.equal(runSummary(items([think(), think()]), false, 154_000), "Thought for 2m 34s");
+		assert.equal(runSummary(items([think(), think()])), "Thought 2 times", "older turns without durations");
 	});
 
 	it("keep the just-answered question outside until the next question starts", () => {

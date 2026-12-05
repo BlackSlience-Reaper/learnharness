@@ -423,6 +423,11 @@ export function Chat({
 	const renderFrom = Math.min(transcript.from, Math.max(0, newestTurnFrom));
 	const revealTranscript = transcript.revealAll;
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
+	// When each teacher step started and how long it took: a live fold
+	// group's timer counts from the start; "Thought for 18s" sums durations.
+	const stepTimes = useMemo(() => new Map(nativeMessages.flatMap((message) =>
+		message.role === "assistant" && typeof message.timestamp === "number"
+			? [[message.id, { startedAt: message.timestamp, durationMs: typeof message.durationMs === "number" ? message.durationMs : undefined }] as const] : [])), [nativeMessages]);
 	// Per message: a later turn starts a question, so its answered ones fold.
 	const laterQuestions = useMemo(() => laterQuestionFlags(messages), [messages]);
 	// The teaching assistant: its cards sit under the turn each one checked,
@@ -2504,7 +2509,7 @@ ${draft}` : item.text);
 											    dispatches, settled checks, the turn-end ones included) fold into
 											    one summary row; prose, unsettled checks, a side entry or the
 											    teach divider break a run. */}
-											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1} laterQuestion={laterQuestions[mi] === true}
+											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1} stepTime={(id) => stepTimes.get(id)} laterQuestion={laterQuestions[mi] === true}
 												checksAt={(pi) => checkPlaces.get(m.id)?.get(pi)} renderChecks={(pi) => renderChecks(checkPlaces.get(m.id)?.get(pi))}
 												malformed={(part) => !busy && malformedQuestions.some(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId)}
 												stepCarries={(pi) => sideEntries.get(m.id)?.has(pi) === true ||
