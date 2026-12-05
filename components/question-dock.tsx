@@ -9,7 +9,7 @@ import { useEnterSubmits } from "@/components/enter-submits";
 import { useOptionalInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
 import { PathInput, pathInputClassName } from "@/components/path-input";
-import { readPathSelection, restorePathSelection } from "@/components/path-input-dom";
+import { TemplateFill, type TemplateFillHandle } from "@/components/template-fill";
 import { DraftImageStrip, useDraftImages } from "@/components/draft-images";
 import { imagesOf } from "@/components/pasted-images";
 import { MalformedQuestion } from "@/components/malformed-question";
@@ -33,10 +33,9 @@ import {
 	parseAskInput,
 	parseQuizInput,
 	parseExplainInput,
-	filledText,
-	nextBlank,
-	templatePlainText,
-	untouchedTemplate,
+	fillTemplate,
+	readTemplateValues,
+	templateBlankCount,
 	toggleOption,
 	toggleOther,
 	type AnswerRequest,
@@ -532,17 +531,28 @@ function QuestionDockForm({
 	// thinking field; the helper checks such answers, and a challenge's.
 	const numeric = qd.format === "numeric";
 	/* THE THINKING TEMPLATE (owner, 2026-12-05): the format the teacher
-	 * hands over, math as plain text. It opens the card's one multiline
-	 * field — "Your thinking", or "Your answer" on a free-text card — when
-	 * no draft is restored, and while the field is still exactly the
-	 * template it counts as empty (nothing sent, nothing to submit). */
+	 * hands over. It replaces the card's one multiline field — "Your
+	 * thinking", or "Your answer" on a free-text card — with a fill-in form
+	 * (components/template-fill.tsx): the template as formatted text, each
+	 * ___ a box. The field's text is the template with the boxes' values
+	 * filled in, "" while every box is empty (nothing sent, nothing to
+	 * submit). */
 	const template = useMemo(() => {
 		const raw = (input as { thinkingTemplate?: unknown }).thinkingTemplate;
-		return typeof raw === "string" && raw.trim() ? templatePlainText(raw) : "";
+		return typeof raw === "string" && raw.trim() && templateBlankCount(raw) > 0 ? raw : "";
 	}, [input]);
 	const templateField: "answer" | "thinking" = qd.mode === "text" && !numeric ? "answer" : "thinking";
-	const ownText = (value: string) => (templateField === "answer" ? filledText(value, template) : value);
-	const ownThinking = (value: string) => (templateField === "thinking" ? filledText(value, template) : value);
+	const ownText = (value: string) => value;
+	const ownThinking = (value: string) => value;
+	// The boxes' values: from the restored draft when it is this template
+	// filled in; an unreadable draft (the old plain-text field) starts empty.
+	const [blankValues, setBlankValues] = useState<string[]>(() => {
+		if (!template) return [];
+		const saved = templateField === "answer" ? initialDraft?.text : initialDraft?.thinking;
+		return readTemplateValues(template, saved ?? "") ?? Array.from({ length: templateBlankCount(template) }, () => "");
+	});
+	const blankValuesRef = useRef(blankValues);
+	const templateFillRef = useRef<TemplateFillHandle>(null);
 	const ladder = useAnswerAssist({ mode: assistMode(toolName, input, phase), assist: answerAssist, toolCallId, typed: qd.mode === "text" });
 	const checking = ladder.state.status === "checking";
 
@@ -552,8 +562,9 @@ function QuestionDockForm({
 	// options, and picking an option must never clear a typed custom answer.
 	const [sel, setSel] = useState<DockSelection>(() => initialDraft?.selection ?? emptyDockSelection());
 	// The learner's transfer channel — thinking, never "a note".
-	const initialThinking = initialDraft?.thinking ?? (templateField === "thinking" ? template : "");
-	const initialText = initialDraft?.text ?? (templateField === "answer" ? template : "");
+	const templateText = template ? fillTemplate(template, blankValuesRef.current) : "";
+	const initialThinking = template && templateField === "thinking" ? templateText : initialDraft?.thinking ?? "";
+	const initialText = template && templateField === "answer" ? templateText : initialDraft?.text ?? "";
 	const [thinking, setThinking] = useState(initialThinking);
 	const [other, setOther] = useState(initialDraft?.other ?? "");
 	const [text, setText] = useState(initialText);
@@ -569,6 +580,20 @@ function QuestionDockForm({
 	 * in time — submit reads these, kept current at every write site. */
 	const thinkingTextRef = useRef(initialThinking);
 	const answerTextRef = useRef(initialText);
+	/** One box changed: the templated field's text follows (ref first, as for dictation). */
+	const setBlank = (index: number, value: string) => {
+		const values = blankValuesRef.current.map((old, i) => (i === index ? value : old));
+		blankValuesRef.current = values;
+		setBlankValues(values);
+		const filled = fillTemplate(template, values);
+		if (templateField === "answer") {
+			answerTextRef.current = filled;
+			setText(filled);
+		} else {
+			thinkingTextRef.current = filled;
+			setThinking(filled);
+		}
+	};
 	/* PASTED IMAGES: the card's one multiline field takes them. On a text
 	 * question that field is "Your answer" (the answer's images: an answer
 	 * may be images alone); otherwise it is "Your thinking". The one-line
@@ -602,7 +627,12 @@ function QuestionDockForm({
 				// the mirror, then both mirrors agree with state — a submit
 				// resuming post-finish reads the tail, never a stale closure.
 				// A numeric answer is one typed value: speech is his reasoning.
-				if (qd.mode === "text" && !numeric) {
+				// A templated field takes speech into a box: the focused one,
+				// else the first empty one.
+				if (template) {
+					const index = templateFillRef.current?.targetIndex() ?? blankValuesRef.current.findIndex((value) => !value.trim());
+					if (index >= 0 && index < blankValuesRef.current.length) setBlank(index, joinDictation(blankValuesRef.current[index]!, t));
+				} else if (qd.mode === "text" && !numeric) {
 					const v = joinDictation(answerTextRef.current, t);
 					answerTextRef.current = v;
 					setText(v);
@@ -612,7 +642,8 @@ function QuestionDockForm({
 					setThinking(v);
 				}
 			},
-			[qd.mode, numeric],
+			// eslint-disable-next-line react-hooks/exhaustive-deps -- setBlank reads refs
+			[qd.mode, numeric, template],
 		),
 		// Released while a teach check sits unrevealed (owner 2026-10-03):
 		// the reading-thinking field owns dictated speech during the reading.
@@ -822,42 +853,20 @@ function QuestionDockForm({
 	const thinkingRef = useRef<HTMLDivElement>(null);
 	const answerRef = useRef<HTMLDivElement>(null);
 
-	/* The template's blanks: Tab in the templated field selects the next
-	 * ___ after the caret (wrapping); with none left it does what it always
-	 * did. When the card first opens with the bare template, the field takes
-	 * focus with its first blank selected. */
-	const selectBlank = (field: HTMLElement, value: string, from: { start: number; end: number }) => {
-		const blank = nextBlank(value, from);
-		if (!blank) return false;
-		if (document.activeElement !== field) field.focus({ preventScroll: true });
-		restorePathSelection(field, { anchor: blank.start, focus: blank.end });
-		return true;
-	};
-	const tabToBlank = (e: ReactKeyboardEvent<HTMLDivElement>, value: string) => {
-		if (!template || e.key !== "Tab" || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return false;
-		const caret = readPathSelection(e.currentTarget);
-		const from = caret ? { start: Math.min(caret.anchor, caret.focus), end: Math.max(caret.anchor, caret.focus) } : { start: 0, end: 0 };
-		if (!selectBlank(e.currentTarget, value, from)) return false;
-		e.preventDefault();
-		e.stopPropagation();
-		return true;
-	};
+	/* The fill-in form takes focus when the card first opens: its first
+	 * empty box, so the learner types straight into the blanks. */
 	const templateOpened = useRef(false);
 	useEffect(() => {
 		if (!active || !template || templateOpened.current) return;
-		// After the dock's open has laid out: a selection placed in the same
-		// commit is collapsed to the field's start by the browser.
+		// After the dock's open has laid out (a focus in the same commit is lost).
 		let frame = requestAnimationFrame(() => {
 			frame = requestAnimationFrame(() => {
 				templateOpened.current = true;
-				const field = templateField === "answer" ? answerRef.current : thinkingRef.current;
-				const value = templateField === "answer" ? answerTextRef.current : thinkingTextRef.current;
-				if (field?.isConnected && untouchedTemplate(value, template)) selectBlank(field, value, { start: 0, end: 0 });
+				templateFillRef.current?.focus();
 			});
 		});
 		return () => cancelAnimationFrame(frame);
-	// eslint-disable-next-line react-hooks/exhaustive-deps -- once, on the first open
-	}, [active, template, templateField]);
+	}, [active, template]);
 	// One row past the options is the trailing row: quiz → don't-know,
 	// ask → Other (a question never has both). Text mode (ask/explain)
 	// has no rows — the composer IS the answer surface.
@@ -925,7 +934,7 @@ function QuestionDockForm({
 			if (e.key === "Tab" && !e.shiftKey && !modded) {
 				e.preventDefault();
 				e.stopPropagation();
-				if (t?.closest?.("[data-kbdrow]")) thinkingRef.current?.focus();
+				if (t?.closest?.("[data-kbdrow]")) { if (!templateFillRef.current?.focus()) thinkingRef.current?.focus(); }
 				else {
 					const idx = kbdIdx ?? 0;
 					setKbdIdx(idx);
@@ -1452,8 +1461,30 @@ function QuestionDockForm({
 					<div className="px-2.5 pt-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 						{qd.mode === "text" && !numeric ? "Your answer" : "Your thinking"}
 					</div>
-					<DraftImageStrip images={pastedImages.images} onRemove={pastedImages.remove} className="px-2.5 pt-1.5" />
-					{qd.mode === "text" && !numeric ? (
+					{!template && <DraftImageStrip images={pastedImages.images} onRemove={pastedImages.remove} className="px-2.5 pt-1.5" />}
+					{template ? (
+						<TemplateFill
+							ref={templateFillRef}
+							template={template}
+							values={blankValues}
+							readOnly={checking}
+							onChange={setBlank}
+							onSubmit={primary}
+							onKeyDown={(e) => {
+								if (!isInteractionScopeEligible(e.currentTarget, controller)) return true;
+								// Esc ends dictation, as in the plain field.
+								if (e.key === "Escape" && onEscape) {
+									e.preventDefault();
+									e.stopPropagation();
+									controller?.claimEscape(e);
+									onEscape();
+									return true;
+								}
+								return false;
+							}}
+							className="px-2.5 py-2 text-sm"
+						/>
+					) : qd.mode === "text" && !numeric ? (
 						<PathInput
 							ref={answerRef}
 							readOnly={checking}
@@ -1464,7 +1495,6 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-								if (tabToBlank(e, answerTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
@@ -1497,7 +1527,6 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-								if (tabToBlank(e, thinkingTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
@@ -1528,7 +1557,7 @@ function QuestionDockForm({
 					)}
 					<div className="flex items-center justify-between gap-2 p-1">
 						<span aria-hidden className="pl-1.5 text-xs text-muted-foreground">
-								{compactionRunning ? "compacting session…" : "↵ submits · ⇧↵ newline"}
+								{compactionRunning ? "compacting session…" : template ? "↵ submits · ⇥ next blank" : "↵ submits · ⇧↵ newline"}
 						</span>
 						{ladder.mode === "ladder" && (
 							// A challenge can be ended at any time: the answer shows.

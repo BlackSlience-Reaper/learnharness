@@ -8,6 +8,7 @@ import { isAnswerFresh, retireFreshAnswer } from "@/components/fresh-answers";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SubmittedImages } from "./submitted-images";
 import { ThinkingBlock } from "@/components/thinking-block";
+import { FilledTemplate } from "@/components/template-fill";
 import { useDisclosure } from "@/components/disclosure-store";
 import { PathText } from "@/components/file-path-chip";
 import { cn } from "@/lib/utils";
@@ -93,6 +94,10 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 }) {
 	const setLabel = setPosition ? <span data-testid="question-set-label" className="font-ui text-xs font-medium normal-case tracking-normal text-muted-foreground">Question {setPosition.index} of {setPosition.total}</span> : null;
 	const answer = answerForPresentation(savedAnswer, input);
+	// The question's fill-in form: its submitted text shows as the filled form.
+	const rawTemplate = (input as { thinkingTemplate?: unknown } | undefined)?.thinkingTemplate;
+	const template = typeof rawTemplate === "string" && rawTemplate.trim() ? rawTemplate : undefined;
+	const typedAnswer = (text: string) => template ? <FilledTemplate template={template} text={text} fallback={<>“<PathText text={text} />”</>} /> : <>“<PathText text={text} />”</>;
 	const source = sourceMark(sourceMessageId);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
 	const [whyOpen, setWhyOpen] = useDisclosure("why"); // the tucked explanation (predictions, owner 2026-10-03)
@@ -382,9 +387,9 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 					<span aria-hidden data-mark={explainMark} className={cn("flex h-[1lh] shrink-0 items-center", explainMark === "check" ? "text-success" : "text-error")}>
 						<GlyphMark kind={explainMark} className="size-3.5" drawDelayMs={fresh ? 0 : undefined} />
 					</span>
-					<div className="lh-prose min-w-0 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>
+					<div className="lh-prose min-w-0 whitespace-pre-wrap">{typedAnswer(answer.text)}</div>
 				</div>
-			) : <div className="lh-prose mt-2 whitespace-pre-wrap">“<PathText text={answer.text} />”</div>)}
+			) : <div className="lh-prose mt-2 whitespace-pre-wrap">{typedAnswer(answer.text)}</div>)}
 			{graded?.feedback && <div data-testid="grader-feedback" className="mt-1.5 text-sm text-muted-foreground" {...source}><GraderFeedback>{graded.feedback}</GraderFeedback></div>}
 			{grade && "error" in grade && <div data-testid="not-graded" className="mt-1.5 text-xs text-muted-foreground">Not graded automatically</div>}
 			<SubmittedImages images={answer.images?.answer} />
@@ -424,6 +429,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 					text={answer.thinking ?? answer.note ?? ""}
 					images={answer.images?.thinking}
 					inCard
+					template={template}
 				/>
 			)}
 

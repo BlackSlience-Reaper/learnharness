@@ -1,41 +1,13 @@
 /** The thinking template (owner, 2026-12-05): a question may hand the
- * learner a format to fill — "令 a = 0 V，则 b = ___ V；…" — and the card's
- * thinking field (his answer field on a free-text question) opens with it,
- * so he types only into the blanks. The field is plain text: the template's
- * simple LaTeX is converted to readable text, and a blank is any run of
- * three or more underscores. Pure, so the dock and the tests share it. */
+ * learner a format to fill — "令 a = 0 V，则 b = ___ V；…" — and the card
+ * shows it as a fill-in form instead of his thinking field (his answer
+ * field on a free-text question): the template as formatted text, math
+ * rendered, each blank a box he types into. A blank is any run of three or
+ * more underscores. Pure, so the dock and the tests share it. */
 import { readContentSpans } from "./content-reader.ts";
 
-/** A blank in the field: a run of 3+ underscores. */
+/** A blank: a run of 3+ underscores. */
 const BLANK = /_{3,}/g;
-
-export type BlankRange = { start: number; end: number };
-
-/** Every blank in the field's text, in order. */
-export function templateBlanks(value: string): BlankRange[] {
-	return [...value.matchAll(BLANK)].map(m => ({ start: m.index!, end: m.index! + m[0].length }));
-}
-
-/** The blank Tab selects: the first one starting at or after the
- * selection's end, wrapping to the first. Null when the field has no blank,
- * or when the only candidate is the blank already selected — then Tab does
- * what it does without a template. */
-export function nextBlank(value: string, selection: { start: number; end: number }): BlankRange | null {
-	const blanks = templateBlanks(value);
-	if (blanks.length === 0) return null;
-	const after = blanks.find(b => b.start >= selection.end) ?? blanks[0]!;
-	return after.start === selection.start && after.end === selection.end ? null : after;
-}
-
-/** A field still exactly the template counts as empty: nothing filled. */
-export function untouchedTemplate(value: string, template: string): boolean {
-	return template.trim().length > 0 && value.trim() === template.trim();
-}
-
-/** The field's text as the learner's own: "" while it is the bare template. */
-export function filledText(value: string, template: string): string {
-	return untouchedTemplate(value, template) ? "" : value;
-}
 
 /** The call-boundary rule (owner, 2026-12-05): a fill-in format written
  * into `details` leaves the learner retyping it, so a question whose
@@ -46,7 +18,7 @@ export function thinkingTemplateProblems(input: { details?: string; thinkingTemp
 	if ((input.thinkingTemplate ?? "").trim() || !/_{3,}/.test(input.details ?? "")) return [];
 	return [
 		"details contains a fill-in blank (___) — a fill-in format for his thinking goes in thinkingTemplate " +
-			"(his field opens with it and he fills only the blanks), not in details. Move it there and send the question again.",
+			"(he sees it as fixed text and types only into its ___ boxes), not in details. Move it there and send the question again.",
 	];
 }
 
@@ -235,6 +207,80 @@ function command(src: string, i: number): { text: string; end: number } {
  * prose and code untouched. */
 export function templatePlainText(template: string): string {
 	return readContentSpans(template).map(span => (span.kind === "math" ? convert(span.body) : span.raw)).join("");
+}
+
+// ─── the fill-in form ────────────────────────────────────────────────────────
+
+/** One piece of a template as the card's fill-in form draws it (owner,
+ * 2026-12-05: the template is read-only formatted text, each blank a box
+ * to type in). A blank inside a formula splits the formula around it. */
+export type TemplatePiece =
+	| { kind: "text"; text: string }
+	| { kind: "code"; text: string }
+	| { kind: "math"; tex: string; display: boolean }
+	| { kind: "blank"; index: number };
+
+/** The template's pieces, in order; blanks numbered from 0. */
+export function templatePieces(template: string): TemplatePiece[] {
+	const pieces: TemplatePiece[] = [];
+	let index = 0;
+	const split = (body: string, push: (part: string) => void) => {
+		let last = 0;
+		for (const m of body.matchAll(BLANK)) {
+			if (m.index! > last) push(body.slice(last, m.index));
+			pieces.push({ kind: "blank", index: index++ });
+			last = m.index! + m[0].length;
+		}
+		if (last < body.length) push(body.slice(last));
+	};
+	for (const span of readContentSpans(template)) {
+		if (span.kind === "code") pieces.push({ kind: "code", text: span.raw.replace(/^`+|`+$/g, "") });
+		else if (span.kind === "math") split(span.body, (tex) => { if (tex.trim()) pieces.push({ kind: "math", tex, display: span.display }); });
+		else split(span.raw, (text) => pieces.push({ kind: "text", text }));
+	}
+	return pieces;
+}
+
+/** How many blanks the form has. */
+export function templateBlankCount(template: string): number {
+	return templatePieces(template).filter((piece) => piece.kind === "blank").length;
+}
+
+/** The template's source with the learner's values in its blanks (an
+ * empty box stays ___); "" while every box is empty. What is sent, and
+ * what the draft keeps. */
+export function fillTemplate(template: string, values: readonly string[]): string {
+	if (!values.some((value) => value.trim())) return "";
+	let index = 0;
+	const fill = (body: string) => body.replace(BLANK, (blank) => {
+		const value = (values[index++] ?? "").trim();
+		return value || blank;
+	});
+	return readContentSpans(template).map((span) =>
+		span.kind === "code" ? span.raw : span.kind === "math" ? span.open + fill(span.body) + span.close : fill(span.raw)).join("");
+}
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** The box values back from a filled template (a restored draft); null when
+ * the text is not this template filled in. */
+export function readTemplateValues(template: string, filled: string): string[] | null {
+	const count = templateBlankCount(template);
+	if (!filled.trim()) return Array.from({ length: count }, () => "");
+	// A private-use character no learner types: where each box was.
+	const marker = "\uE000";
+	const skeleton = fillTemplate(template, Array.from({ length: count }, () => marker));
+	if (!skeleton) return null;
+	const pattern = new RegExp(`^${skeleton.split(marker).map(escapeRegExp).join("([\\s\\S]*?)")}$`);
+	const match = pattern.exec(filled);
+	if (!match) return null;
+	return match.slice(1).map((value) => (/^_{3,}$/.test(value) ? "" : value));
+}
+
+/** One formula as plain text: the fallback when a piece of a split formula
+ * does not render on its own. */
+export function mathPlainText(tex: string): string {
+	return convert(tex);
 }
 
 // ─── blanks in rendered question text ────────────────────────────────────────

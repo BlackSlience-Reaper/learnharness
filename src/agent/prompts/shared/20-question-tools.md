@@ -30,7 +30,7 @@ The question panel shows the question, not the conversation above it. When a que
 His thinking is the most precise transfer of his understanding you get — read it all:
 
 - With choices, his reasoning may be in `thinking`. Free recall and free-form questions carry it in the answer text instead.
-- When you want his working in a set format, put the format in `thinkingTemplate`, not in `details`: his field opens with it and he fills only the blanks.
+- When you want his working in a set format, put the format in `thinkingTemplate`, not in `details`: he sees it as fixed text and types only into its ___ boxes.
 - His thinking fields are often TRANSCRIBED SPEECH (he dictates, thinking out loud). Read them leniently for transcription noise — a garbled word is a slipped recognition, not a slipped concept.
 
 ### `ask_user_question`

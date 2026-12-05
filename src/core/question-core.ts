@@ -25,15 +25,16 @@ import type { PluginSubmissionImages } from "./plugin-submissions.ts";
 import { questionAttachmentFields } from "./question-attachments.ts";
 import type { AnswerAssist, ChallengeAttempt, QuestionHintSnapshot } from "./contracts/chat.ts";
 
-/** The thinking template (owner, 2026-12-05): the format the learner's
- *  field opens with, blanks to fill (thinking-template.ts). Shared by every
+/** The thinking template (owner, 2026-12-05): a fill-in form for the
+ *  learner's thinking, each ___ a box (thinking-template.ts). Shared by every
  *  question tool; mechanics only — when to use it lives in the prompt. */
 const thinkingTemplateField = {
 	thinkingTemplate: Type.Optional(
 		Type.String({
 			description:
-				"Optional. Text the learner's thinking field starts with (his answer field on a free-text question); " +
-				"mark each blank with ___. Tab moves to the next blank. Simple LaTeX is shown as plain text.",
+				"Optional. A fill-in form for the learner's thinking (his answer on a free-text question): the text is shown as is, " +
+				"math rendered, and each ___ becomes a box he types into — he cannot change anything else, so put a ___ " +
+				"wherever he should write. Needs at least one ___.",
 		}),
 	),
 };

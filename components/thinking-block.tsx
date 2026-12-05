@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { SubmittedImages } from "./submitted-images";
 import { PathText } from "@/components/file-path-chip";
+import { FilledTemplate } from "@/components/template-fill";
 
 /** The unified user-thinking row (owner round, 2026-10-05): ONE visual
  *  language for every surface where the learner's own thinking renders —
@@ -44,6 +45,7 @@ export function ThinkingBlock({
 	testId,
 	dataCommit,
 	inCard = false,
+	template,
 }: {
 	label?: string;
 	text: string;
@@ -53,6 +55,8 @@ export function ThinkingBlock({
 	dataCommit?: boolean;
 	/** On the card's own background: no band (the accent read too light). */
 	inCard?: boolean;
+	/** The question's thinking template: the text shows as the filled-in form. */
+	template?: string;
 }) {
 	const [open, setOpen] = useDisclosure("userThinking");
 	return (
@@ -92,7 +96,10 @@ export function ThinkingBlock({
 				<ChevronDownIcon className={cn("size-4 shrink-0 transition-transform", open ? "rotate-180" : "rotate-0")} />
 			</button>
 			{open && (
-				<div>{text && <span className="lh-prose mt-1.5 block whitespace-pre-wrap text-[15px] italic text-foreground/50"><PathText text={text} /></span>}<SubmittedImages images={images} /></div>
+				<div>{text && (() => {
+					const plain = <span className="lh-prose mt-1.5 block whitespace-pre-wrap text-[15px] italic text-foreground/50"><PathText text={text} /></span>;
+					return template ? <FilledTemplate template={template} text={text} fallback={plain} className="mt-1.5 text-sm text-foreground/70" /> : plain;
+				})()}<SubmittedImages images={images} /></div>
 			)}
 		</div>
 	);

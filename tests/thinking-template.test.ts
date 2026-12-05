@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	escapeStandaloneBlanks, filledText, nextBlank, templateBlanks, templatePlainText, thinkingTemplateProblems, untouchedTemplate,
+	escapeStandaloneBlanks, fillTemplate, mathPlainText, readTemplateValues, templateBlankCount, templatePieces, templatePlainText, thinkingTemplateProblems,
 } from "../src/core/thinking-template.ts";
 import { askInputSchema, explainInputBase, quizInputBase } from "../src/core/question-core.ts";
 import { parseAskInput, parseExplainInput, parseQuizInput } from "../src/core/tool-parts.ts";
@@ -69,33 +69,49 @@ describe("templatePlainText (LaTeX → plain text)", () => {
 	});
 });
 
-describe("blanks", () => {
-	const value = "b = ___ V；P = _____ V；end";
+describe("the fill-in form", () => {
+	const template = "令 $a=0\\,\\text{V}$，则 $b=$ ___ V\n$R \\le ___ \\div ___$ = _____ Ω";
 
-	it("a blank is a run of 3+ underscores", () => {
-		assert.deepEqual(templateBlanks(value), [{ start: 4, end: 7 }, { start: 14, end: 19 }]);
-		assert.deepEqual(templateBlanks("a__b"), []);
+	it("splits the template into text, math and numbered blanks; a blank inside a formula splits it", () => {
+		assert.deepEqual(templatePieces(template), [
+			{ kind: "text", text: "令 " },
+			{ kind: "math", tex: "a=0\\,\\text{V}", display: false },
+			{ kind: "text", text: "，则 " },
+			{ kind: "math", tex: "b=", display: false },
+			{ kind: "text", text: " " },
+			{ kind: "blank", index: 0 },
+			{ kind: "text", text: " V\n" },
+			{ kind: "math", tex: "R \\le ", display: false },
+			{ kind: "blank", index: 1 },
+			{ kind: "math", tex: " \\div ", display: false },
+			{ kind: "blank", index: 2 },
+			{ kind: "text", text: " = " },
+			{ kind: "blank", index: 3 },
+			{ kind: "text", text: " Ω" },
+		]);
+		assert.equal(templateBlankCount(template), 4);
+		assert.equal(templateBlankCount("no blank here, a__b"), 0);
+		assert.deepEqual(templatePieces("see `x___y` then ___"), [
+			{ kind: "text", text: "see " }, { kind: "code", text: "x___y" }, { kind: "text", text: " then " }, { kind: "blank", index: 0 },
+		]);
 	});
 
-	it("Tab selects the next blank after the caret, wrapping", () => {
-		assert.deepEqual(nextBlank(value, { start: 0, end: 0 }), { start: 4, end: 7 });
-		assert.deepEqual(nextBlank(value, { start: 4, end: 7 }), { start: 14, end: 19 });
-		assert.deepEqual(nextBlank(value, { start: 20, end: 20 }), { start: 4, end: 7 });
+	it("fills the template's source; an empty box stays ___; nothing filled is empty", () => {
+		assert.equal(fillTemplate(template, ["20", "9", "", " 5 "]), "令 $a=0\\,\\text{V}$，则 $b=$ 20 V\n$R \\le 9 \\div ___$ = 5 Ω");
+		assert.equal(fillTemplate(template, ["", " ", "", ""]), "");
+		assert.equal(fillTemplate(template, []), "");
 	});
 
-	it("no blank, or only the selected one left: Tab is not ours", () => {
-		assert.equal(nextBlank("b = 5 V", { start: 0, end: 0 }), null);
-		assert.equal(nextBlank("b = ___ V", { start: 4, end: 7 }), null);
-		assert.deepEqual(nextBlank("b = ___ V", { start: 8, end: 8 }), { start: 4, end: 7 });
+	it("reads the box values back from a filled template (a restored draft)", () => {
+		const values = ["20", "9", "", "5"];
+		assert.deepEqual(readTemplateValues(template, fillTemplate(template, values)), values);
+		assert.deepEqual(readTemplateValues(template, ""), ["", "", "", ""]);
+		assert.equal(readTemplateValues(template, "my own words"), null, "the old plain field's text");
+		assert.deepEqual(readTemplateValues("a (___) b", "a (x.y*) b"), ["x.y*"], "regex characters in values and template");
 	});
 
-	it("the bare template counts as empty", () => {
-		assert.equal(untouchedTemplate("  b = ___ V\n", "b = ___ V"), true);
-		assert.equal(untouchedTemplate("b = 5 V", "b = ___ V"), false);
-		assert.equal(untouchedTemplate("", ""), false);
-		assert.equal(filledText("b = ___ V", "b = ___ V"), "");
-		assert.equal(filledText("b = 5 V", "b = ___ V"), "b = 5 V");
-		assert.equal(filledText("anything", ""), "anything");
+	it("a formula piece that cannot render alone falls back to plain text", () => {
+		assert.equal(mathPlainText("U_2 \\le "), "U₂ ≤ ");
 	});
 });
 
