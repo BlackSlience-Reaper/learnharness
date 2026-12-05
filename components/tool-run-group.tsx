@@ -9,10 +9,12 @@ import { JobsContext } from "@/components/jobs-context";
 import { usePlugins } from "@/components/plugins";
 import { reservedToolRendererNames } from "@/components/plugin-renderers";
 import type { LhViewPart } from "@/src/core";
+import { InToolRunGroupContext } from "@/components/thinking-preview";
 import { groupToolRuns, pluginCallDispatched, runLiveLabel, runRoles, runSummary, type RunCheck, type RunContext } from "@/components/tool-run-groups";
 
 /** One collapsed group: the summary row; open, the rows as they render on
- *  their own. Always starts collapsed (owner, 2026-12-05). */
+ *  their own, in one rounded box with a hairline between rows, like
+ *  Claude's (owner, 2026-12-05). Always starts collapsed. */
 export function ToolRunGroup({ summary, liveLabel, children }: { summary: string; liveLabel: string | null; children: ReactNode }) {
 	const [open, setOpen] = useState(false);
 	return (
@@ -30,7 +32,13 @@ export function ToolRunGroup({ summary, liveLabel, children }: { summary: string
 				</>}
 				<ChevronRight aria-hidden className={`size-3 shrink-0 opacity-50 transition-transform ${open ? "rotate-90" : ""}`} />
 			</button>
-			{open && <div data-testid="tool-run-rows" className="mt-2 border-l border-border pl-3">{children}</div>}
+			{/* A row that renders nothing is an empty wrapper: hidden, and no
+			    hairline for it (only a shown row after a shown row gets one). */}
+			{open && (
+				<div data-testid="tool-run-rows" className="mt-2 overflow-hidden rounded-xl border border-border [&>:not(:empty)~:not(:empty)]:border-t [&>:not(:empty)~:not(:empty)]:border-border">
+					<InToolRunGroupContext.Provider value={true}>{children}</InToolRunGroupContext.Provider>
+				</div>
+			)}
 		</div>
 	);
 }
@@ -74,12 +82,15 @@ export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderCh
 		}));
 		return (
 			<ToolRunGroup key={`run-${row.indices[0]}`} summary={runSummary(items, liveLabel !== null)} liveLabel={liveLabel}>
-				{row.indices.map((index) =>
+				{row.indices.map((index) => {
 					// A boundary inside a group is just its checks: the step
 					// hairlines go, the rows stack as one list.
-					index === end || parts[index]!.type === "step-start"
-						? (roles[index] === "check" ? <Fragment key={`checks-${index}`}>{renderChecks(index)}</Fragment> : null)
-						: rows[index])}
+					const content = index === end || parts[index]!.type === "step-start"
+						? (roles[index] === "check" ? renderChecks(index) : null)
+						: rows[index];
+					// Each row in its own padded cell; its own outer margins go.
+					return content == null ? null : <div key={`row-${index}`} className="px-3 py-2 empty:hidden *:my-0">{content}</div>;
+				})}
 			</ToolRunGroup>
 		);
 	})}</>;

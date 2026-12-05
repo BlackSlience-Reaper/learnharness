@@ -8,7 +8,8 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon } from "lucide-react";
+import { InToolRunGroupContext, thinkingPreview } from "@/components/thinking-preview";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import type { AnimationEvent, ComponentProps, ReactNode } from "react";
 import {
@@ -36,6 +37,9 @@ interface ReasoningContextValue {
   setIsOpen: (open: boolean) => void;
   /** The trigger's aria-controls target: the content element's id. */
   contentId: string;
+  /** Inside a fold group: the Claude-style one-line row (ThinkingRow);
+   *  ReasoningContent draws it and ReasoningTrigger draws nothing. */
+  row: boolean;
 }
 
 const ReasoningContext = createContext<ReasoningContextValue | null>(null);
@@ -120,9 +124,11 @@ export const Reasoning = memo(
     );
 
     const contentId = useId();
+    // A recap is prose, not thinking: it keeps its own row everywhere.
+    const row = useContext(InToolRunGroupContext) && !startCollapsed;
     const contextValue = useMemo(
-      () => ({ isOpen, isStreaming, setIsOpen, contentId }),
-      [isOpen, isStreaming, setIsOpen, contentId]
+      () => ({ isOpen, isStreaming, setIsOpen, contentId, row }),
+      [isOpen, isStreaming, setIsOpen, contentId, row]
     );
 
     return (
@@ -165,7 +171,8 @@ export const ReasoningTrigger = memo(
     getThinkingMessage = defaultGetThinkingMessage,
     ...props
   }: ReasoningTriggerProps) => {
-    const { isStreaming, isOpen, contentId } = useReasoning();
+    const { isStreaming, isOpen, contentId, row } = useReasoning();
+    if (row) return null;
 
     return (
       <CollapsibleTrigger
@@ -217,17 +224,76 @@ export type ReasoningContentProps = Omit<ComponentProps<"div">, "children"> & {
 // Shares message.tsx's Streamdown config (math delimiters, dark mermaid,
 // remark-breaks) — reasoning renders the same contract as message text.
 
+/** The thinking's text: inside a fold group the one-line row, elsewhere the open/close body. */
+export const ReasoningContent = memo((props: ReasoningContentProps) =>
+  useReasoning().row ? <ThinkingRow text={props.children} /> : <ReasoningBody {...props} />
+);
+
+/** The thinking text, rendered as the message's Markdown. */
+function ThinkingMarkdown({ children }: { children: string }) {
+  const { isStreaming } = useReasoning();
+  return (
+    <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} isAnimating={isStreaming}>
+      {transformMathDelimiters(children)}
+    </Streamdown>
+  );
+}
+
+/* THE ROW (owner, 2026-12-05: "like Claude", in Claude's register too: the
+   prose sans at text-sm, not the mono UI caps): folded, one muted line - the
+   thought's start, cut off - with a chevron at the right; while it streams
+   the line fills in live. A click unfolds it in place: the line gives way to
+   the full text, and the chevron at the top right folds it back. The Agent
+   thinking setting and its toggle-all shortcut open and close it as before. */
+function ThinkingRow({ text }: { text: string }) {
+  const { isStreaming, isOpen, setIsOpen, contentId } = useReasoning();
+  if (!isOpen) {
+    const preview = thinkingPreview(text);
+    return (
+      <button
+        type="button"
+        data-testid="thinking-row"
+        aria-expanded={false}
+        onClick={(event) => { setIsOpen(true); blurAfterPointerClick(event); }}
+        className="flex w-full min-w-0 cursor-pointer select-none items-center gap-2 text-left font-sans text-sm text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <span className="min-w-0 flex-1 truncate">
+          {preview || (isStreaming ? <Shimmer duration={1}>Thinking…</Shimmer> : "Thought")}
+        </span>
+        <ChevronRightIcon aria-hidden className="size-4 shrink-0 opacity-50" />
+      </button>
+    );
+  }
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        data-testid="thinking-row"
+        aria-expanded
+        aria-controls={contentId}
+        aria-label="Fold thinking"
+        onClick={(event) => { setIsOpen(false); blurAfterPointerClick(event); }}
+        className="absolute right-0 top-0.5 flex cursor-pointer items-center text-muted-foreground transition-colors hover:text-foreground"
+      >
+        <ChevronDownIcon aria-hidden className="size-4 opacity-50" />
+      </button>
+      <div id={contentId} className="pr-6 font-sans text-sm text-muted-foreground">
+        <ThinkingMarkdown>{text}</ThinkingMarkdown>
+      </div>
+    </div>
+  );
+}
+
 /* The open/close content without Radix's CollapsibleContent (session-switch
    speed, 2026-12-05): Radix measures every block's size and reads its
    computed animation on mount, open or closed, forcing a layout per block.
    Nothing here uses those sizes. The behavior is Radix's: a block mounted
    open shows without the slide-in; opening slides in; closing keeps the
    text through the exit animation, then hides it. */
-export const ReasoningContent = memo(
-  ({ className, children, onAnimationEnd, style, ...props }: ReasoningContentProps) => {
+function ReasoningBody({ className, children, onAnimationEnd, style, ...props }: ReasoningContentProps) {
     // While this block still streams, its trailing open fence shows source,
-    // never a compile on every delta (TikZ, Mermaid).
-    const { isStreaming, isOpen, contentId } = useReasoning();
+    // never a compile on every delta (TikZ, Mermaid): ThinkingMarkdown.
+    const { isOpen, contentId } = useReasoning();
     const nodeRef = useRef<HTMLDivElement>(null);
     const [wasOpen, setWasOpen] = useState(isOpen);
     const [closing, setClosing] = useState(false);
@@ -276,15 +342,10 @@ export const ReasoningContent = memo(
         onAnimationEnd={(event) => { settle(event); onAnimationEnd?.(event); }}
         {...props}
       >
-        {present && (
-          <Streamdown components={mdComponents} plugins={streamdownPlugins} rehypePlugins={streamdownRehypePlugins} remend={streamdownRemend} isAnimating={isStreaming}>
-            {transformMathDelimiters(children)}
-          </Streamdown>
-        )}
+        {present && <ThinkingMarkdown>{children}</ThinkingMarkdown>}
       </div>
     );
-  }
-);
+}
 
 Reasoning.displayName = "Reasoning";
 ReasoningTrigger.displayName = "ReasoningTrigger";
