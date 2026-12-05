@@ -11,7 +11,7 @@ import { GraphCanvasRenderer, type CanvasData } from "../components/graph-canvas
 
 (globalThis as Record<string, unknown>).React = React;
 
-it("same-mode theme/override changes feed new paint to the mounted graph without refetching data or rebuilding its renderer", async t => {
+it("same-mode override changes feed new paint to the mounted graph without refetching data or rebuilding its renderer", async t => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const snapshot = {
 		nodes: [{ id: "n1", name: "Synthetic node", statement: "A fixture", depth: 0 }],
@@ -33,7 +33,6 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 		fetch: async (input: unknown) => {
 			// Project-scoped reads carry ?projectId=: route on the path.
 			switch (String(input).split("?")[0]) {
-				case "/api/themes": return Response.json({ themes: BUILTIN_THEMES });
 				case "/api/graph": graphReads++; return Response.json(snapshot);
 				case "/api/graph/render-settings": return Response.json({});
 				case "/api/graph/status": return Response.json({ runs: [] });
@@ -62,23 +61,22 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	const root = createRoot(document.getElementById("root")!);
 	let live!: ReturnType<typeof useAppearance>;
 	function Probe() { live = useAppearance(); return <GraphView />; }
-	const mocha = BUILTIN_THEMES.find(theme => theme.id === "catppuccin-mocha")!;
-	const gruvbox = BUILTIN_THEMES.find(theme => theme.id === "gruvbox-dark")!;
+	const dark = BUILTIN_THEMES.find(theme => theme.id === "claude-dark")!;
 	try {
 		await act(async () => root.render(
 			<InteractionLayersProvider><ServerEventsProvider connect={() => ({ close() {}, onOpen() {}, onEvent() {} })}>
-				<AppearanceProvider initialAppearance={{ theme: mocha.id }} initialTheme={mocha}><Probe /></AppearanceProvider>
+				<AppearanceProvider initialAppearance={{ theme: dark.id }} initialTheme={dark}><Probe /></AppearanceProvider>
 			</ServerEventsProvider></InteractionLayersProvider>,
 		));
 		assert.ok(feeds.length > 0, "real GraphView reaches its canvas feed");
-		assert.equal(feeds.at(-1)!.colors.label, mocha.colors.textMuted);
+		assert.equal(feeds.at(-1)!.colors.label, dark.colors.textMuted);
 		const count = feeds.length;
-		await act(async () => live.onAppearanceChange({ theme: gruvbox.id }));
+		await act(async () => live.onAppearanceChange({ theme: dark.id, colors: { text: "#abcdef", textMuted: "#fedcba" } }));
 		assert.equal(live.resolvedMode, "dark");
-		assert.ok(feeds.length > count, "dark→dark palette switching refreshes captured canvas paint");
-		assert.equal(feeds.at(-1)!.colors.node, gruvbox.colors.text);
-		assert.equal(feeds.at(-1)!.colors.edge, gruvbox.colors.textMuted);
-		await act(async () => live.onAppearanceChange({ theme: gruvbox.id, colors: { text: "#123456", textMuted: "#654321" } }));
+		assert.ok(feeds.length > count, "a same-mode palette change refreshes captured canvas paint");
+		assert.equal(feeds.at(-1)!.colors.node, "#abcdef");
+		assert.equal(feeds.at(-1)!.colors.edge, "#fedcba");
+		await act(async () => live.onAppearanceChange({ theme: dark.id, colors: { text: "#123456", textMuted: "#654321" } }));
 		assert.equal(feeds.at(-1)!.colors.hoverText, "#123456");
 		assert.equal(feeds.at(-1)!.colors.label, "#654321");
 		assert.equal(new Set(renderers).size, 1, "palette changes preserve the renderer/camera instance");
@@ -93,7 +91,7 @@ it("same-mode theme/override changes feed new paint to the mounted graph without
 	}
 });
 
-it("a server palette refresh cannot overwrite newer live colors or mode; typography resets still clear inline overrides", async () => {
+it("a server palette refresh cannot overwrite newer live colors or mode; width resets still clear inline overrides", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
 	const globals = { window: dom.window, document: dom.document, IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: async () => Response.json({ themes: BUILTIN_THEMES }) };
@@ -103,13 +101,13 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 	const root = createRoot(document.getElementById("root")!);
 	let live!: ReturnType<typeof useAppearance>;
 	function Probe() { live = useAppearance(); return null; }
-	const dawn = BUILTIN_THEMES.find(theme => theme.id === "rose-pine-dawn")!;
+	const light = BUILTIN_THEMES.find(theme => theme.id === "claude-light")!;
 	const render = (initialAppearance: AppearanceSettings, initialTheme = DEFAULT_THEME) => root.render(
 		<AppearanceProvider initialAppearance={initialAppearance} initialTheme={initialTheme}><Probe /></AppearanceProvider>,
 	);
 	try {
 		await act(async () => render({}));
-		await act(async () => live.onAppearanceChange({ theme: dawn.id, colors: { text: "#123456" }, fontFamily: "Georgia", sessionNameSerif: false }));
+		await act(async () => live.onAppearanceChange({ theme: light.id, colors: { text: "#123456" }, transcriptMaxWidth: 48 }));
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
 		// Simulate <html> rewritten by a refreshed layout before provider effects.
 		document.documentElement.className = "dark";
@@ -117,11 +115,10 @@ it("a server palette refresh cannot overwrite newer live colors or mode; typogra
 		await act(async () => render({ colors: { text: "#111111" } }, { ...DEFAULT_THEME, mode: "light" }));
 		assert.equal(document.documentElement.classList.contains("light"), true);
 		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), "#123456");
-		assert.match(document.documentElement.style.getPropertyValue("--font-prose"), /Georgia/);
-		await act(async () => live.onAppearanceChange({ theme: dawn.id }));
-		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), dawn.colors.text);
-		assert.equal(document.documentElement.style.getPropertyValue("--font-prose"), "");
-		assert.equal(document.documentElement.style.getPropertyValue("--font-title"), "");
+		assert.equal(document.documentElement.style.getPropertyValue("--lh-transcript-max"), "48rem");
+		await act(async () => live.onAppearanceChange({ theme: light.id }));
+		assert.equal(document.documentElement.style.getPropertyValue("--foreground"), light.colors.text);
+		assert.equal(document.documentElement.style.getPropertyValue("--lh-transcript-max"), "");
 	} finally {
 		await act(async () => root.unmount());
 		for (const [key, descriptor] of saved) {

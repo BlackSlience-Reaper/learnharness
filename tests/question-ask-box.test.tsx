@@ -8,14 +8,11 @@ import { parseHTML } from "linkedom";
 import { QuestionAskBox } from "../components/question-ask-box.tsx";
 import { QuestionHints, HINT_LIST_SCROLL_AFTER } from "../components/question-hints.tsx";
 import { HINT_REQUEST_TOO_LONG, HINT_UNAVAILABLE, hintableQuestion, hintErrorText, useQuestionAssist, type QuestionAssistApi, type QuestionAssistView } from "../components/use-question-assist.ts";
-import {
-	AskTeacherPopover, askMessageWithQuote, createAskTeacherAction, selectionAskBlocked,
-	ASK_BROKEN_QUESTION_FIRST, ASK_OPEN_QUESTION_FIRST, type AskTarget,
-} from "../components/ask-teacher-popover.tsx";
+import { AskTeacherPopover, createAskTeacherAction, type AskTarget } from "../components/ask-teacher-popover.tsx";
 import { CitationCommentEditor } from "../components/citation-comment-editor.tsx";
 import { appendToPrimaryInput, useDictationTarget } from "../components/dictation.tsx";
 import { InteractionLayersProvider } from "../components/interaction-layers.tsx";
-import { collectCitations, HINT_REQUEST_MAX, HINT_WORKING_MAX, type QuestionAssistEntry } from "../src/core/index.ts";
+import { HINT_REQUEST_MAX, HINT_WORKING_MAX, type QuestionAssistEntry } from "../src/core/index.ts";
 import type { QuestionHintRequest, QuestionHintResult } from "../components/session-core.ts";
 import { installModalDom } from "./modal-dom.ts";
 import { LABEL_DRAG_MIN_PX } from "../components/option-label-select.ts";
@@ -261,36 +258,16 @@ describe("useQuestionAssist", () => {
 describe("selection Ask", () => {
 	const capture = (text: string) => ({ messageId: "lesson", range: { cloneRange() { return this; } } as unknown as Range, selector: { text, start: 4, end: 4 + text.length, prefix: "The ", suffix: " flows" } });
 
-	it("is always the main teacher: shown with Cite's length rule, disabled while something else owns the dock", () => {
-		let blocked: string | null = null;
+	it("is shown on any selection of the teacher's prose, with Cite's length rule", () => {
 		let opened: AskTarget | null = null;
-		const action = createAskTeacherAction({ chatId: "chat", availability: { blocked: () => blocked }, open: (t) => { opened = t; } });
+		const action = createAskTeacherAction({ chatId: "chat", open: (t) => { opened = t; } });
 		assert.equal(action.label, "Ask");
 		assert.equal(action.ariaLabel, "Ask the teacher about this selection");
 		assert.equal(action.visible(capture("current")), true);
 		assert.equal(action.disabledLabel!(capture("x".repeat(8_001))), "Shorten selection");
 		assert.equal(action.disabledLabel!(capture("current")), null);
-		blocked = ASK_OPEN_QUESTION_FIRST;
-		assert.equal(action.disabledLabel!(capture("current")), "Answer the open question first");
 		assert.equal(action.onSelect(capture("current")), true);
 		assert.deepEqual({ ...opened!.citation }, { version: 1, chatId: "chat", messageId: "lesson", text: "current", start: 4, end: 11, prefix: "The ", suffix: " flows" });
-	});
-
-	it("routes by what owns the dock", () => {
-		const page = { otherDockOwner: false, builtinPending: false, askBox: false, malformedSibling: false };
-		assert.equal(selectionAskBlocked(page), null, "nothing open: a plain message with the quote");
-		assert.equal(selectionAskBlocked({ ...page, builtinPending: true, askBox: true }), null, "an aside on the open question");
-		assert.equal(selectionAskBlocked({ ...page, otherDockOwner: true }), ASK_OPEN_QUESTION_FIRST, "plugin question or practice problem");
-		assert.equal(selectionAskBlocked({ ...page, builtinPending: true }), ASK_OPEN_QUESTION_FIRST, "an intake question has no box");
-		assert.equal(selectionAskBlocked({ ...page, builtinPending: true, askBox: true, malformedSibling: true }), ASK_BROKEN_QUESTION_FIRST);
-	});
-
-	it("sends the quote's citation link, then his words", () => {
-		const citation = { version: 1 as const, chatId: "chat", messageId: "lesson", text: "current", start: 4, end: 11, prefix: "The ", suffix: " flows" };
-		const message = askMessageWithQuote(citation, "  why this way?  ");
-		assert.ok(message.endsWith(" why this way?"));
-		const [found] = collectCitations(message);
-		assert.equal(found?.citation.text, "current");
 	});
 
 	it("reuses Cite's field: Send needs words and says why it is off", () => {

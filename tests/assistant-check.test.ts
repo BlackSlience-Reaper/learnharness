@@ -1,7 +1,7 @@
 /**
  * The teaching assistant's check, pure half (src/core/assistant-check.ts):
  * what a turn showed the learner, which reported render failures belong to
- * it, the repair count, the assistant's input, the note to the teacher, and
+ * it, the assistant's input, the findings and the note to the teacher, and
  * where a card sits. Plus how the rest of the core treats the new
  * `assistant-check` marker.
  */
@@ -9,18 +9,17 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
-	ASSISTANT_REPAIR_LIMIT,
-	ASSISTANT_STEER_INTRO,
+	ASSISTANT_NOTE_INTRO,
+	ASSISTANT_NOTE_NEXT_TURN_INTRO,
 	ASSISTANT_STEER_PRACTICE_RULE,
 	assistantCheckAnchors,
 	assistantCheckPrompt,
-	assistantRepairCount,
-	assistantRepairDelivered,
+	assistantRedoNoteText,
 	assistantSendText,
 	assistantSteerId,
-	assistantSteerText,
 	buildAssistantCheckSteer,
 	checkAnchorOf,
+	checkFindings,
 	hasLearnerVisibleOutput,
 	learnerVisibleTexts,
 	locateRenderFailures,
@@ -28,8 +27,8 @@ import {
 	messagesSinceLearner,
 	parseRenderFailures,
 	renderFailureKey,
+	redoDelivered,
 	serializeForAssistant,
-	splitFindings,
 	turnEndedBadly,
 	type RenderFailure,
 } from "../src/core/assistant-check.ts";
@@ -143,20 +142,6 @@ describe("the checked turn", () => {
 		assert.deepEqual(messagesSinceLearner([prose("problem"), thinking, prose("hint")]).length, 1);
 		assert.equal(messagesSinceLearner([prose("opening")]).length, 1, "no learner input yet: the whole record");
 	});
-
-	it("the repair count is the notes delivered since the learner last spoke, and his next input resets it", () => {
-		const note = (id: string) => buildAssistantCheckSteer("chat", id, "fix it");
-		const base = [learner("teach me"), prose(lesson())];
-		assert.equal(assistantRepairCount(base), 0);
-		const once = [...base, note("ac_1"), prose(lesson())];
-		assert.equal(assistantRepairCount(once), 1);
-		const twice = [...once, note("ac_2"), prose(lesson())];
-		assert.equal(assistantRepairCount(twice), ASSISTANT_REPAIR_LIMIT);
-		assert.equal(assistantRepairCount([...twice, learner("never mind, go on"), prose("ok")]), 0);
-		// A job's result between them is automatic too: it resets nothing.
-		const steer = { id: "steer_job", role: "custom", customType: "subagent-steer", content: "done", display: true, details: { jobId: "j" }, timestamp: 1 } as never as LhMessage;
-		assert.equal(assistantRepairCount([...once, steer, prose("more")]), 1);
-	});
 });
 
 describe("the assistant's input", () => {
@@ -199,34 +184,40 @@ describe("findings and the note to the teacher", () => {
 	const presentation: AssistantFinding = { category: "presentation", summary: "提到了“上图”，但这一轮没有图。", detail: "“见上图”前面没有任何图。" };
 	const content: AssistantFinding = { category: "content", summary: "T2 的公式写错了电阻。", detail: "应为 (R_{w2}+R_3)C，而不是 (R_{w1}+R_3)C。" };
 
-	it("render and presentation findings are the teacher's to redo; content findings are the learner's call", () => {
-		const split = splitFindings([tikzFailure], [diagnosis, presentation, content]);
-		assert.deepEqual(split.repairable, [diagnosis, presentation]);
-		assert.deepEqual(split.content, [content]);
-		assert.deepEqual(split.diagnoses, [diagnosis]);
-		assert.deepEqual(split.extra, [presentation]);
+	it("render diagnoses pair with the reported failures and carry them; a finding saved without a severity reads as an error, content as a warning", () => {
+		const recorded = { kind: "code-block", language: "tikz", source: TIKZ, error: tikzFailure.error };
+		assert.deepEqual(checkFindings([tikzFailure], [diagnosis, presentation, content]), [
+			{ ...diagnosis, severity: "error", failure: recorded },
+			{ ...presentation, severity: "error" },
+			{ ...content, severity: "warning" },
+		]);
+		// A severity the assistant gave is kept.
+		assert.deepEqual(checkFindings([], [{ ...content, severity: "tip" }]), [{ ...content, severity: "tip" }]);
 	});
 
-	it("a reported failure the assistant said nothing about is still a finding, in the app's own words", () => {
-		const split = splitFindings([tikzFailure], [content]);
-		assert.deepEqual(split.repairable, [{ category: "render", summary: "The `tikz` block failed to render.", detail: tikzFailure.error }]);
-		assert.deepEqual(split.diagnoses, [undefined]);
+	it("a reported failure the assistant said nothing about is still a finding, an error, in the app's own words", () => {
+		assert.deepEqual(checkFindings([tikzFailure], [content]), [
+			{ category: "render", severity: "error", summary: "The `tikz` block failed to render.", detail: tikzFailure.error, failure: { kind: "code-block", language: "tikz", source: TIKZ, error: tikzFailure.error } },
+			{ ...content, severity: "warning" },
+		]);
 	});
 
 	it("the note carries the error, the assistant's diagnosis and the failing source", () => {
-		const { diagnoses, extra } = splitFindings([tikzFailure], [diagnosis, presentation]);
-		const text = assistantSteerText({ kind: "teach", failures: [tikzFailure], diagnoses, extra });
-		assert.ok(text.startsWith(`${ASSISTANT_STEER_INTRO}\n\n1. The \`tikz\` block failed to render. The learner saw this error and the raw source instead of the figure:`));
+		const text = assistantRedoNoteText({ kind: "teach", findings: checkFindings([tikzFailure], [diagnosis, presentation]), when: "now" });
+		assert.ok(text.startsWith(`${ASSISTANT_NOTE_INTRO}\n\n1. The \`tikz\` block failed to render. The learner saw this error and the raw source instead of the figure:`));
 		assert.ok(text.includes("   TeX compilation failed: Extra }, or forgotten $."));
 		assert.ok(text.includes("   Likely cause and fix (from the teaching assistant): 标签里的 = 需要用花括号包起来"));
 		assert.ok(text.includes("   Source that failed:\n   \\usepackage{circuitikz}"));
 		assert.ok(text.includes("\n\n2. (presentation) 提到了“上图”，但这一轮没有图。\n   “见上图”前面没有任何图。"));
 		assert.equal(text.includes(ASSISTANT_STEER_PRACTICE_RULE), false);
+		// A note that waits for the learner's next input says so.
+		assert.ok(assistantRedoNoteText({ kind: "teach", findings: [content], when: "next-turn" }).startsWith(`${ASSISTANT_NOTE_NEXT_TURN_INTRO}\n\n1. (content) T2 的公式写错了电阻。`));
 	});
 
 	it("without a diagnosis the note still carries the raw error and source; in a practice session it forbids concluding", () => {
-		const text = assistantSteerText({ kind: "practice", failures: [{ kind: "math", source: "\\frac{a}{", error: "ParseError: Unexpected end of input" }], diagnoses: [undefined], extra: [] });
-		assert.ok(text.startsWith(`${ASSISTANT_STEER_INTRO} ${ASSISTANT_STEER_PRACTICE_RULE}\n\n1. A formula failed to render.`));
+		const findings = checkFindings([{ kind: "math", source: "\\frac{a}{", error: "ParseError: Unexpected end of input" }], []);
+		const text = assistantRedoNoteText({ kind: "practice", findings, when: "now" });
+		assert.ok(text.startsWith(`${ASSISTANT_NOTE_INTRO} ${ASSISTANT_STEER_PRACTICE_RULE}\n\n1. A formula failed to render.`));
 		assert.ok(text.includes("instead of the formula:\n   ParseError: Unexpected end of input\n   Source that failed:\n   \\frac{a}{"));
 		assert.equal(text.includes("Likely cause"), false);
 	});
@@ -237,15 +228,15 @@ describe("findings and the note to the teacher", () => {
 });
 
 describe("the assistant-check marker", () => {
-	const note = buildAssistantCheckSteer("chat_1", "ac_x", "Teaching assistant check: fix the figure.", ["k1"]);
+	const note = buildAssistantCheckSteer("chat_1", "ac_x", assistantSteerId("ac_x", "r1"), "Teaching assistant check: fix the figure.", ["k1"]);
 
 	it("is not a job: its details name the chat and the check, never a jobId", () => {
-		assert.equal(note.id, assistantSteerId("ac_x"));
+		assert.equal(note.id, "steer_ac_x_r1");
 		assert.equal(note.customType, "assistant-check");
 		assert.deepEqual(note.details, { chatId: "chat_1", checkId: "ac_x", failureKeys: ["k1"] });
-		assert.equal(assistantRepairDelivered({ repair: { steerId: note.id, content: note.content } }, [prose("x")]), false);
-		assert.equal(assistantRepairDelivered({ repair: { steerId: note.id, content: note.content } }, [prose("x"), note]), true);
-		assert.equal(assistantRepairDelivered({}, [note]), false);
+		assert.equal(redoDelivered({ steerId: note.id }, [prose("x")]), false);
+		assert.equal(redoDelivered({ steerId: note.id }, [prose("x"), note]), true);
+		assert.equal(redoDelivered({}, [note]), false);
 	});
 
 	it("reaches the model as a user message, counts as automatic input, and is not drawn in the transcript", () => {

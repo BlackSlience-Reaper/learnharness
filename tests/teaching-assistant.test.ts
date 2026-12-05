@@ -30,14 +30,14 @@ describe("the teaching assistant's run", () => {
 
 	it("returns the submitted findings, trimmed, and reports each model call's usage", async () => {
 		const { faux, engine } = scripted([submit([
-			{ category: "render", summary: " 图没有显示。 ", detail: "给标签加花括号。" },
-			{ category: "content", summary: "符号错了。", detail: "应为负号。" },
+			{ category: "render", severity: "error", summary: " 图没有显示。 ", detail: "给标签加花括号。" },
+			{ category: "content", severity: "warning", summary: "符号错了。", detail: "应为负号。" },
 		])]);
 		const usage: CallUsage[] = [];
 		const findings = await runTeachingAssistant({ prompt: "check this", engine, modelId: "faux:faux", onUsage: (steps) => usage.push(...steps) });
 		assert.deepEqual(findings, [
-			{ category: "render", summary: "图没有显示。", detail: "给标签加花括号。" },
-			{ category: "content", summary: "符号错了。", detail: "应为负号。" },
+			{ category: "render", severity: "error", summary: "图没有显示。", detail: "给标签加花括号。" },
+			{ category: "content", severity: "warning", summary: "符号错了。", detail: "应为负号。" },
 		]);
 		assert.equal(faux.state.callCount, 1, "an accepted submission needs no follow-up request");
 		assert.equal(usage.length, 1);
@@ -54,11 +54,11 @@ describe("the teaching assistant's run", () => {
 
 	it("a submission the schema refuses is corrected within the run", async () => {
 		const { faux, engine } = scripted([
-			submit([{ category: "style", summary: "太啰嗦", detail: "x" }], "bad"),
-			submit([{ category: "presentation", summary: "“见上图”没有图。", detail: "补上图。" }], "good"),
+			submit([{ category: "style", severity: "tip", summary: "太啰嗦", detail: "x" }], "bad"),
+			submit([{ category: "presentation", severity: "tip", summary: "“见上图”没有图。", detail: "补上图。" }], "good"),
 		]);
 		const findings = await runTeachingAssistant({ prompt: "check", engine, modelId: "faux:faux" });
-		assert.deepEqual(findings, [{ category: "presentation", summary: "“见上图”没有图。", detail: "补上图。" }]);
+		assert.deepEqual(findings, [{ category: "presentation", severity: "tip", summary: "“见上图”没有图。", detail: "补上图。" }]);
 		assert.equal(faux.state.callCount, 2);
 	});
 

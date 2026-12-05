@@ -6,7 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
 import { ClaudeCodeInstallationStatus, claudeCodeStatusLabel } from "../components/settings/claude-code-status.tsx";
-import { ConnectionRow } from "../components/settings/connection-controls.tsx";
 import { useModelCatalog } from "../components/model-catalog.ts";
 import type { ClaudeCodeStatus } from "../src/core/contracts/claude-code.ts";
 
@@ -18,7 +17,9 @@ let root: Root | undefined, host: HTMLDivElement | undefined;
 const status = (state: ClaudeCodeStatus["state"], version: string | null = null): ClaudeCodeStatus => ({ state, version, minimumVersion: "2.1.259" });
 const button = () => document.querySelector<HTMLButtonElement>('[data-testid="claude-code-check-again"]')!;
 const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
-const label = () => document.querySelector('[role="status"]')?.textContent;
+/** The SubscriptionRow status line under the "Claude" name. */
+const label = () => [...document.querySelectorAll<HTMLElement>('[data-testid="claude-code-installation"] div')].find((el) => el.textContent === "Claude")?.nextElementSibling?.textContent;
+const signedOut = { state: "signed-out", method: null, plan: null, email: null, login: "idle", controls: false };
 function fixture(probe: (init?: RequestInit) => Promise<Response>, enabled = true, failSave = false) {
 	const calls: string[] = [];
 	let on = enabled;
@@ -32,6 +33,7 @@ function fixture(probe: (init?: RequestInit) => Promise<Response>, enabled = tru
 			return Response.json({ settings: { version: 1, claudeCode: { enabled: on } } });
 		}
 		if (url === "/api/models") return Response.json({ models: on ? [{ provider: "claude-code", id: "sonnet" }] : [] });
+		if (url === "/api/claude-code/auth") return Response.json(signedOut);
 		assert.equal(url, "/api/claude-code");
 		assert.equal(init?.cache, "no-store");
 		assert.equal(new Headers(init?.headers).get("x-learnharness-claude-code"), "1");
@@ -55,33 +57,22 @@ test("initial render is collapsed and off, with no setup prose or version probe 
 	assert(!html.includes("Check again")); assert(!html.includes("Authenticate")); assert(!html.includes("Setup ↗"));
 });
 
-test("off by default; enabling persists before probing and reveals the version/action row below the toggle", async () => {
+test("off by default; enabling persists before probing and shows the version in the row's status line", async () => {
 	const calls = fixture(async () => Response.json(status("not-found")), false);
 	await mount();
-	assert.equal(toggle().getAttribute("aria-checked"), "false"); assert(!button());
+	assert.equal(toggle().getAttribute("aria-checked"), "false"); assert(!button()); assert.equal(label(), "Off");
 	assert.deepEqual(calls, ["GET /api/settings"]);
 	await act(async () => toggle().click());
-	assert.equal(toggle().getAttribute("aria-checked"), "true"); assert.equal(label(), "Not found");
+	assert.equal(toggle().getAttribute("aria-checked"), "true"); assert.equal(label(), "Claude Code · Not found");
 	assert(calls.indexOf("PUT /api/settings/claudeCode") < calls.indexOf("GET /api/claude-code"));
-	assert.notEqual(toggle().parentElement, button().parentElement);
-	assert.equal(document.querySelector('[role="status"]')?.parentElement, button().parentElement);
-	assert.match(document.body.textContent ?? "", /no background process required/);
-	assert.match(document.body.textContent ?? "", /Checks installation and sign-in only—not model access or quota/);
-	assert.match(document.body.textContent ?? "", /Claude Code controls billing/);
-	assert.match(document.body.textContent ?? "", /Verify AI claims independently—they may be inaccurate, incomplete, misleading, or outdated\./);
-	assert(document.querySelector("strong")?.textContent?.includes("Install Claude Code, sign in with your Claude account"));
-	assert.equal(document.querySelector("a")?.getAttribute("href"), "https://code.claude.com/docs/en/setup");
 	await act(async () => toggle().click());
-	assert.equal(toggle().getAttribute("aria-checked"), "false"); assert(!button()); assert.equal(label(), undefined);
+	assert.equal(toggle().getAttribute("aria-checked"), "false"); assert(!button()); assert.equal(label(), "Off");
 	assert.equal(calls.filter((call) => call === "GET /api/claude-code").length, 1);
 });
 
-test("recheck matches Connect styling; Manage remains ghost", async () => {
+test("Check again is a ghost button", async () => {
 	fixture(async () => Response.json(status("not-found"))); await mount();
-	const row = (action: string) => parseHTML(renderToStaticMarkup(<ConnectionRow label="Fixture" action={action} disabled={false} onAction={() => {}} />)).document.querySelector("button")!;
-	assert.equal(button().getAttribute("class"), row("Connect").getAttribute("class"));
-	assert.equal(button().getAttribute("data-variant"), "outline");
-	assert.equal(row("Manage").getAttribute("data-variant"), "ghost");
+	assert.equal(button().getAttribute("data-variant"), "ghost");
 });
 
 for (const [value, text] of [
@@ -91,11 +82,11 @@ for (const [value, text] of [
 	[status("version-unchecked"), "Version could not be checked"],
 ] as const) test(`installation display: ${text}`, () => assert.equal(claudeCodeStatusLabel(value), text));
 
-test("enabled mount checks once; outlined Check again refreshes without probing authentication", async () => {
+test("enabled mount checks once; Check again refreshes the version", async () => {
 	let probes = 0;
 	const calls = fixture(async () => Response.json(++probes === 1 ? status("not-found") : status("meets-minimum", "2.1.310")));
-	await mount(); assert.equal(label(), "Not found");
-	await act(async () => button().click()); assert.equal(label(), "Version 2.1.310 · meets minimum");
+	await mount(); assert.equal(label(), "Claude Code · Not found");
+	await act(async () => button().click()); assert.equal(label(), "Claude Code · 2.1.310 · meets minimum");
 	assert.equal(calls.filter((call) => call === "GET /api/claude-code").length, 2);
 });
 
@@ -111,9 +102,9 @@ test("slow checks disable recheck; switching off aborts pending version work wit
 	let signal: AbortSignal | null | undefined;
 	let resolve!: (response: Response) => void;
 	fixture((init) => { signal = init?.signal; return new Promise<Response>((done) => { resolve = done; }); });
-	await mount(); assert.equal(label(), "Checking…"); assert(button().disabled); assert(!toggle().disabled);
+	await mount(); assert.equal(label(), "Checking Claude Code…"); assert(button().disabled); assert(!toggle().disabled);
 	await act(async () => toggle().click()); assert(signal?.aborted); assert(!button());
-	await act(async () => resolve(Response.json(status("meets-minimum", "2.1.310")))); assert.equal(label(), undefined);
+	await act(async () => resolve(Response.json(status("meets-minimum", "2.1.310")))); assert.equal(label(), "Off");
 });
 
 for (const failure of ["network", "http", "payload"] as const) test(`${failure} failure never retains a stale meets-minimum status`, async () => {
@@ -123,8 +114,8 @@ for (const failure of ["network", "http", "payload"] as const) test(`${failure} 
 		if (failure === "network") throw new Error("offline");
 		return failure === "http" ? new Response(null, { status: 503 }) : Response.json({ state: "authenticated" });
 	});
-	await mount(); assert.equal(label(), "Version 2.1.310 · meets minimum");
-	await act(async () => button().click()); assert.equal(label(), "Version could not be checked"); assert(!button().disabled);
+	await mount(); assert.equal(label(), "Claude Code · 2.1.310 · meets minimum");
+	await act(async () => button().click()); assert.equal(label(), "Claude Code · Version could not be checked"); assert(!button().disabled);
 });
 
 function CatalogReader() {

@@ -18,7 +18,7 @@ it("code ligatures default OFF in factory, existing records, and both resolution
     assert.equal(resolveAppearance(appearance).codeLigatures, false);
   }
   for (const codeLigatures of [true, false]) {
-    const appearance = { codeLigatures, fontFamily: "Georgia", proseFontSize: 20 };
+    const appearance = { codeLigatures, proseFontSize: 20 };
     const parsed = parseAppearanceSettingsBody(appearance);
     assert.ok(parsed.ok);
     assert.deepEqual(parsed.settings, appearance);
@@ -87,7 +87,7 @@ it("the Appearance switch preserves siblings, applies immediately through the pr
   const toggle = () => document.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Code ligatures"]')!;
   const token = () => document.documentElement.style.getPropertyValue("--lh-code-ligatures");
   try {
-    await act(async () => root.render(<InteractionLayersProvider><AppearanceProvider initialAppearance={{ proseFontSize: 20, fontFamily: "Georgia" }} initialTheme={DEFAULT_THEME}><Panel /></AppearanceProvider></InteractionLayersProvider>));
+    await act(async () => root.render(<InteractionLayersProvider><AppearanceProvider initialAppearance={{ proseFontSize: 20 }} initialTheme={DEFAULT_THEME}><Panel /></AppearanceProvider></InteractionLayersProvider>));
     assert.equal(toggle().getAttribute("aria-checked"), "false");
     assert.equal(token(), "none");
     assert.equal(document.querySelectorAll('[data-testid="row-code-ligatures"]').length, 1);
@@ -98,7 +98,6 @@ it("the Appearance switch preserves siblings, applies immediately through the pr
       assert.equal(token(), value ? "normal" : "none");
       assert.equal(writes.at(-1)?.codeLigatures, value);
       assert.equal(writes.at(-1)?.proseFontSize, 20);
-      assert.equal(writes.at(-1)?.fontFamily, "Georgia");
       assert.equal(document.documentElement.style.getPropertyValue("--font-prose"), proseFont);
       assert.equal(document.documentElement.style.getPropertyValue("font-variant-ligatures"), "", "no global prose shaping override");
     }

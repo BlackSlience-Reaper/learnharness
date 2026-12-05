@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseHTML } from "linkedom";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { collectCitations, type LhMessage, type SideChatThread } from "../src/core/index.ts";
+import { collectCitations, sideSegmentId, type LhMessage, type SideChatThread } from "../src/core/index.ts";
 import { ServerEventsProvider, type NotifySource } from "../components/server-events.tsx";
 import { useSideThread } from "../components/use-side-thread.ts";
 
@@ -53,9 +53,9 @@ test("a delayed GET cannot rewind newer streamed text; selected quote retains it
 		side.saveDraft(thread.id, "Saved old-step draft");
 		messages.push({ id: "answer", role: "user", content: "Main answer", timestamp: 2 }, { ...fauxAssistantMessage("A new explanation"), id: "next" });
 		await act(async () => side.expand());
-		assert.equal(side.currentSegmentId, "next");
+		assert.equal(sideSegmentId(messages), "next");
 		assert.equal(side.state!.threadId, thread.id, "lesson progression never silently switches the open conversation");
-		await act(async () => side.open({ sourceMessageId: side.currentSegmentId!, anchor: { kind: "composer" } }));
+		await act(async () => side.open({ sourceMessageId: sideSegmentId(messages)!, anchor: { kind: "composer" } }));
 		assert.equal(side.state!.threadId, "side_next"); assert.equal(side.state!.mode, "panel");
 		assert.equal(side.draftFor(thread.id), "Saved old-step draft"); assert.equal(side.draftFor("side_next"), "");
 		await act(async () => frame({ type: "text", text: "OLD THREAD AFTER NAVIGATION" }));

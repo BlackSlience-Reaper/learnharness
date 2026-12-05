@@ -163,7 +163,7 @@ describe("desktop window chrome", () => {
 		it(`${platform} uses native-height right-side controls with an Alt-accessible menu`, () => {
 			const options = windowOptions(platform);
 			assert.equal(options.titleBarStyle, "hidden");
-			assert.deepEqual(options.titleBarOverlay, { color: "#141414", symbolColor: "#e5e5e5" });
+			assert.deepEqual(options.titleBarOverlay, { color: "#262624", symbolColor: "#e5e5e5" });
 			assert.equal(Object.hasOwn(options.titleBarOverlay, "height"), false, "omit height so the OS selects its native default");
 			assert.equal(options.trafficLightPosition, undefined);
 			assert.equal(options.autoHideMenuBar, true);
@@ -173,13 +173,13 @@ describe("desktop window chrome", () => {
 		});
 	}
 
-	it("the native chrome paints the active theme: Default dark until the renderer reports, then its mode and background", () => {
+	it("the native chrome paints the active theme: Claude Dark until the renderer reports, then its mode and background", () => {
 		const dark = windowOptions("win32");
-		assert.equal(dark.backgroundColor, "#141414");
+		assert.equal(dark.backgroundColor, "#262624");
 		const light = windowOptions("win32", {}, { mode: "light", background: "#faf4ed" });
 		assert.deepEqual(light.titleBarOverlay, { color: "#faf4ed", symbolColor: "#1a1a1a" });
 		assert.equal(light.backgroundColor, "#faf4ed");
-		assert.equal(windowOptions("darwin", {}, { mode: "light" }).backgroundColor, "#f5f5f3");
+		assert.equal(windowOptions("darwin", {}, { mode: "light" }).backgroundColor, "#faf9f5");
 	});
 
 	it("only the external dev shell receives the web subscription transport marker", () => {
@@ -223,7 +223,7 @@ describe("desktop window chrome", () => {
 		const appearance = { mode: "light", background: "#eeeeee" };
 		(bridge.setAppearance as (a: unknown) => void)(appearance);
 		assert.deepEqual(sent, [["lh:appearance", appearance]]);
-		assert.deepEqual(Object.keys(bridge.subscriptions as object).sort(), ["cancel", "consent", "disconnect", "login", "onChange", "open", "respond", "retry", "status"]);
+		assert.deepEqual(Object.keys(bridge.subscriptions as object).sort(), ["cancel", "consent", "disconnect", "login", "onChange", "open", "respond", "retry", "status", "usage"]);
 	});
 });
 
@@ -286,10 +286,9 @@ describe("desktop packaging policy", () => {
 
 	it("deb has public maintainer metadata and a matching desktop identity", () => {
 		const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-		assert.equal(pkg.author.name, "Amos Blomqvist");
-		assert.equal(pkg.author.email, "255718537+amosblomqvist@users.noreply.github.com");
-		assert.equal(pkg.homepage, "https://github.com/amosblomqvist/learnharness");
-		assert.equal(pkg.desktopName, "learnharness.desktop");
+		assert.equal(pkg.author.name, "BlackSlience-Reaper");
+		assert.equal(pkg.homepage, "https://github.com/BlackSlience-Reaper/learnharness");
+		assert.equal(pkg.desktopName, "lumen-study.desktop");
 	});
 });
 

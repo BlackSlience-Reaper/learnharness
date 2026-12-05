@@ -5,7 +5,10 @@
 [API index](README.md) · [Data access and host boundaries](../plugin-authoring.md#backend-and-data)
 
 - [AssistantCheck](#assistantcheck) — supporting declaration
+- [AssistantCorrectionEdit](#assistantcorrectionedit) — supporting declaration
 - [AssistantFinding](#assistantfinding) — supporting declaration
+- [AssistantRedo](#assistantredo) — supporting declaration
+- [AssistantSeverity](#assistantseverity) — supporting declaration
 - [CallUsage](#callusage) — supporting declaration
 - [ChatKind](#chatkind) — supporting declaration
 - [ChatListItem](#chatlistitem)
@@ -31,8 +34,8 @@ Supporting declaration used by a public type. This is not an additional runtime 
 
 One saved check by the teaching assistant: a model that reads each
 teacher turn after it settles, with the render failures the app recorded
-for it. Render and presentation findings go to the teacher automatically
-(`repair`); content findings wait on the card for the learner to send.
+for it. Each finding carries a severity: errors are redone at once, the
+rest wait on the card for the learner (`redos`).
 
 ```ts
 export interface AssistantCheck {
@@ -40,7 +43,9 @@ export interface AssistantCheck {
     messageId: string;
     at: string;
     findings: AssistantFinding[];
+    origin?: "learner";
     failureKeys?: string[];
+    redos?: AssistantRedo[];
     repair?: {
         steerId: string;
         content: string;
@@ -51,7 +56,7 @@ export interface AssistantCheck {
 }
 ```
 
-**Related types:** [AssistantFinding](contracts-chat.md#assistantfinding).
+**Related types:** [AssistantFinding](contracts-chat.md#assistantfinding), [AssistantRedo](contracts-chat.md#assistantredo).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
@@ -59,7 +64,9 @@ export interface AssistantCheck {
 - [messageId](#assistantcheck-messageid)
 - [at](#assistantcheck-at)
 - [findings](#assistantcheck-findings)
+- [origin](#assistantcheck-origin)
 - [failureKeys](#assistantcheck-failurekeys)
+- [redos](#assistantcheck-redos)
 - [repair](#assistantcheck-repair)
 - [repair.steerId](#assistantcheck-repairsteerid)
 - [repair.content](#assistantcheck-repaircontent)
@@ -97,6 +104,14 @@ at: string;
 findings: AssistantFinding[];
 ```
 
+### AssistantCheck origin
+
+`learner`: the learner's own comment on a figure, not the assistant's check.
+
+```ts
+origin?: "learner";
+```
+
 ### AssistantCheck failureKeys
 
 The render failures this check covered, each as
@@ -108,12 +123,18 @@ while the same source written again in a later message is.
 failureKeys?: string[];
 ```
 
+### AssistantCheck redos
+
+Redos of the findings, oldest first.
+
+```ts
+redos?: AssistantRedo[];
+```
+
 ### AssistantCheck repair
 
-The note to the teacher carrying the render and presentation findings.
-`steerId` is the id of the `assistant-check` marker it becomes in
-`messages` once delivered; until then `content` is kept so a restart
-can queue it again.
+Before severities: the one note carrying the render and presentation
+findings. Read for old checks only.
 
 ```ts
 repair?: {
@@ -136,9 +157,9 @@ content: string;
 
 ### AssistantCheck manual
 
-Set when render or presentation findings were not sent automatically:
-`limit` after two automatic repairs in a row, `background-off` when the
-conversation's connection does not allow automatic turns.
+Set when errors were not redone automatically: `background-off` when
+the conversation's connection does not allow automatic turns. `limit`
+(two automatic repairs in a row) is only found on old checks.
 
 ```ts
 manual?: "limit" | "background-off";
@@ -146,7 +167,7 @@ manual?: "limit" | "background-off";
 
 ### AssistantCheck sentAt
 
-When the learner sent the card's findings to the teacher (ISO).
+Before severities: when the learner sent the card's findings. Old checks only.
 
 ```ts
 sentAt?: string;
@@ -154,10 +175,61 @@ sentAt?: string;
 
 ### AssistantCheck dismissedAt
 
-When the learner dismissed the card (ISO). The entry stays for `failureKeys`.
+Before severities: when the learner dismissed the whole card. The
+entry stays for `failureKeys`.
 
 ```ts
 dismissedAt?: string;
+```
+
+## AssistantCorrectionEdit
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+One exact replacement a side correction made in the record.
+
+```ts
+export interface AssistantCorrectionEdit {
+    messageId: string;
+    toolCallId?: string;
+    original: string;
+    replacement: string;
+}
+```
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [messageId](#assistantcorrectionedit-messageid)
+- [toolCallId](#assistantcorrectionedit-toolcallid)
+- [original](#assistantcorrectionedit-original)
+- [replacement](#assistantcorrectionedit-replacement)
+
+### AssistantCorrectionEdit messageId
+
+The assistant message the text is in.
+
+```ts
+messageId: string;
+```
+
+### AssistantCorrectionEdit toolCallId
+
+Set when the text is inside a tool call's arguments (a question).
+
+```ts
+toolCallId?: string;
+```
+
+### AssistantCorrectionEdit original
+
+```ts
+original: string;
+```
+
+### AssistantCorrectionEdit replacement
+
+```ts
+replacement: string;
 ```
 
 ## AssistantFinding
@@ -168,17 +240,43 @@ One problem the teaching assistant found in a teacher turn.
 
 ```ts
 export interface AssistantFinding {
-    category: "render" | "presentation" | "content";
+    category: "render" | "presentation" | "content" | "comment";
+    severity?: AssistantSeverity;
     summary: string;
     detail: string;
+    failure?: {
+        kind: "code-block" | "mermaid" | "math";
+        language?: string;
+        source: string;
+        error: string;
+    };
+    figure?: {
+        language: string;
+        source: string;
+        location: string;
+    };
+    dismissedAt?: string;
 }
 ```
+
+**Related types:** [AssistantSeverity](contracts-chat.md#assistantseverity).
 
 **Member index** (including nested object members; inherited members are defined in the linked base types):
 
 - [category](#assistantfinding-category)
+- [severity](#assistantfinding-severity)
 - [summary](#assistantfinding-summary)
 - [detail](#assistantfinding-detail)
+- [failure](#assistantfinding-failure)
+- [failure.kind](#assistantfinding-failurekind)
+- [failure.language](#assistantfinding-failurelanguage)
+- [failure.source](#assistantfinding-failuresource)
+- [failure.error](#assistantfinding-failureerror)
+- [figure](#assistantfinding-figure)
+- [figure.language](#assistantfinding-figurelanguage)
+- [figure.source](#assistantfinding-figuresource)
+- [figure.location](#assistantfinding-figurelocation)
+- [dismissedAt](#assistantfinding-dismissedat)
 
 ### AssistantFinding category
 
@@ -186,9 +284,20 @@ export interface AssistantFinding {
 render, so the learner saw an error and the raw source.
 `presentation`: something shows broken although nothing reported an error.
 `content`: the teaching itself is wrong.
+`comment`: the learner clicked a figure and asked for a change;
+`summary` is their words, `detail` the place.
 
 ```ts
-category: "render" | "presentation" | "content";
+category: "render" | "presentation" | "content" | "comment";
+```
+
+### AssistantFinding severity
+
+Picked by the assistant; a recorded render failure it gave no
+diagnosis for is an `error`. Absent on checks saved before severities.
+
+```ts
+severity?: AssistantSeverity;
 ```
 
 ### AssistantFinding summary
@@ -206,6 +315,249 @@ What is wrong, the text it is in, and how to fix it.
 
 ```ts
 detail: string;
+```
+
+### AssistantFinding failure
+
+The recorded render failure a `render` finding is about: its note to
+the teacher quotes the error and the source.
+
+```ts
+failure?: {
+    kind: "code-block" | "mermaid" | "math";
+    language?: string;
+    source: string;
+    error: string;
+};
+```
+
+### AssistantFinding failure.kind
+
+```ts
+kind: "code-block" | "mermaid" | "math";
+```
+
+### AssistantFinding failure.language
+
+```ts
+language?: string;
+```
+
+### AssistantFinding failure.source
+
+```ts
+source: string;
+```
+
+### AssistantFinding failure.error
+
+```ts
+error: string;
+```
+
+### AssistantFinding figure
+
+The figure a `comment` is about: its fence language, its source, and
+where on it the learner clicked, in words.
+
+```ts
+figure?: {
+    language: string;
+    source: string;
+    location: string;
+};
+```
+
+### AssistantFinding figure.language
+
+```ts
+language: string;
+```
+
+### AssistantFinding figure.source
+
+```ts
+source: string;
+```
+
+### AssistantFinding figure.location
+
+```ts
+location: string;
+```
+
+### AssistantFinding dismissedAt
+
+When the learner dismissed this finding (ISO).
+
+```ts
+dismissedAt?: string;
+```
+
+## AssistantRedo
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+One redo of some of a check's findings.
+- `now`: a note to the teacher that wakes it at once (or rides the run
+ already going).
+- `next-turn`: a note that rides the teacher's next learner-started turn.
+- `correction`: a question was open, so a side call rewrote the broken
+ parts in place; once done, its note (what changed) rides the next
+ learner-started turn.
+
+```ts
+export interface AssistantRedo {
+    id: string;
+    findings: number[];
+    at: string;
+    via: "now" | "next-turn" | "correction";
+    steerId?: string;
+    content?: string;
+    correction?: {
+        state: "running" | "done" | "unchanged" | "failed";
+        edits?: AssistantCorrectionEdit[];
+        optionsChanged?: {
+            toolCallId: string;
+        };
+        reason?: string;
+        error?: string;
+    };
+}
+```
+
+**Related types:** [AssistantCorrectionEdit](contracts-chat.md#assistantcorrectionedit).
+
+**Member index** (including nested object members; inherited members are defined in the linked base types):
+
+- [id](#assistantredo-id)
+- [findings](#assistantredo-findings)
+- [at](#assistantredo-at)
+- [via](#assistantredo-via)
+- [steerId](#assistantredo-steerid)
+- [content](#assistantredo-content)
+- [correction](#assistantredo-correction)
+- [correction.state](#assistantredo-correctionstate)
+- [correction.edits](#assistantredo-correctionedits)
+- [correction.optionsChanged](#assistantredo-correctionoptionschanged)
+- [correction.optionsChanged.toolCallId](#assistantredo-correctionoptionschangedtoolcallid)
+- [correction.reason](#assistantredo-correctionreason)
+- [correction.error](#assistantredo-correctionerror)
+
+### AssistantRedo id
+
+`r_<n>`, unique within the check.
+
+```ts
+id: string;
+```
+
+### AssistantRedo findings
+
+Indexes into the check's `findings`.
+
+```ts
+findings: number[];
+```
+
+### AssistantRedo at
+
+ISO time.
+
+```ts
+at: string;
+```
+
+### AssistantRedo via
+
+```ts
+via: "now" | "next-turn" | "correction";
+```
+
+### AssistantRedo steerId
+
+The note's `assistant-check` marker id (in `messages` once delivered)
+and its model-facing text, kept so a restart can queue it again. A
+correction has them once it is done.
+
+```ts
+steerId?: string;
+```
+
+### AssistantRedo content
+
+```ts
+content?: string;
+```
+
+### AssistantRedo correction
+
+```ts
+correction?: {
+    state: "running" | "done" | "unchanged" | "failed";
+    edits?: AssistantCorrectionEdit[];
+    optionsChanged?: {
+        toolCallId: string;
+    };
+    reason?: string;
+    error?: string;
+};
+```
+
+### AssistantRedo correction.state
+
+`unchanged`: the teacher checked and found nothing to change.
+
+```ts
+state: "running" | "done" | "unchanged" | "failed";
+```
+
+### AssistantRedo correction.edits
+
+```ts
+edits?: AssistantCorrectionEdit[];
+```
+
+### AssistantRedo correction.optionsChanged
+
+A question's options changed: the learner's choice is cleared.
+
+```ts
+optionsChanged?: {
+    toolCallId: string;
+};
+```
+
+### AssistantRedo correction.optionsChanged.toolCallId
+
+```ts
+toolCallId: string;
+```
+
+### AssistantRedo correction.reason
+
+The teacher's words on why a problem got no edit.
+
+```ts
+reason?: string;
+```
+
+### AssistantRedo correction.error
+
+```ts
+error?: string;
+```
+
+## AssistantSeverity
+
+Supporting declaration used by a public type. This is not an additional runtime API or SDK helper.
+
+How urgent a finding is. `error`: fixed at once, automatically.
+`warning`: the learner may have it redone now or dismiss it. `tip`: the
+learner may also have it ride the teacher's next turn.
+
+```ts
+export type AssistantSeverity = "error" | "warning" | "tip";
 ```
 
 ## CallUsage

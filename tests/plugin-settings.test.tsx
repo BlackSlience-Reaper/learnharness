@@ -63,14 +63,14 @@ it("dedicated plugin settings pages cover schema/custom/empty/loading/error, dee
 		assert.ok(page()?.textContent?.includes("Feature enabled"), "deep link renders while core settings are pending");
 		const nav = document.querySelector('[data-testid="settings-nav"]')!;
 		assert.deepEqual([...nav.querySelectorAll("button")].map(button => button.textContent), ["Providers", "Agent", "Appearance", "Graph", "Memory", "Keyboard", "General", "Core plugins", "Community plugins", "Plugin schema", "Plugin custom", "Plugin backend", "Plugin loading", "Plugin broken"]);
-		assert.equal(nav.querySelectorAll("svg").length, 9, "only built-in navigation entries receive icons");
+		assert.equal(nav.querySelectorAll("button svg").length, 9, "only built-in navigation entries receive icons");
 		for (const button of nav.querySelectorAll("button")) {
 			if (button.getAttribute("data-testid")?.startsWith("settings-nav-plugin:")) {
 				assert.equal(button.querySelector("svg"), null, "individual plugin entries remain unchanged");
 			}
 		}
 		assert.equal(nav.querySelectorAll("hr").length, 2);
-		assert.ok(nav.className.includes("overflow-y-auto"));
+		assert.ok(nav.querySelector(".overflow-y-auto"));
 		await click('[data-testid="settings-nav-core-plugins"]');
 		const corePage = page()!.textContent!;
 		assert.ok(corePage.includes("Plugin schema"));

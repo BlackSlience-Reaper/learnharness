@@ -66,7 +66,7 @@ describe("the settings store", () => {
 	it("compact session list is off by default and persists either checkbox state", () => {
 		assert.equal(resolveSettings(readSettings()).appearance.compactSessionList, false);
 		for (const compactSessionList of [true, false]) {
-			const appearance = { compactSessionList, fontFamily: "Georgia" };
+			const appearance = { compactSessionList, proseFontSize: 20 };
 			const parsed = parseAppearanceSettingsBody(appearance);
 			assert.ok(parsed.ok);
 			writeSettings({ version: 1, appearance: parsed.settings });

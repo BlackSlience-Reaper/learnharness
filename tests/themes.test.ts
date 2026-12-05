@@ -1,8 +1,8 @@
 /**
- * The theme wave's pure core (src/core/themes.ts): the import validator,
- * the presets, the theme → CSS-token adapter (Default pinned against the
- * app/globals.css literals), override precedence across the two override
- * homes, and the export.
+ * The theme wave's pure core (src/core/themes.ts): the two presets and
+ * the retired-id mapping, the theme → CSS-token adapter (Claude Dark
+ * pinned against the app/globals.css literals), and override precedence
+ * across the two override homes.
  */
 
 import assert from "node:assert/strict";
@@ -11,73 +11,46 @@ import { describe, it } from "node:test";
 import {
 	BUILTIN_THEMES,
 	DEFAULT_THEME,
+	DEFAULT_THEME_ID,
 	effectiveColors,
-	exportThemeFile,
-	parseThemeFile,
+	isBuiltinThemeId,
 	resolveTheme,
-	sanitizeThemeFile,
 	THEME_COLOR_KEYS,
-	themeIdFromName,
 	themeVars,
-	type Theme,
 } from "../src/core/index.ts";
 
-const mocha = BUILTIN_THEMES.find((t) => t.id === "catppuccin-mocha")!;
-const validFile = { name: "My Ayu", mode: "dark", colors: { ...mocha.colors } };
-
-describe("theme files — the import validator", () => {
-	it("accepts the documented shape and drops unknown keys", () => {
-		const out = sanitizeThemeFile({ ...validFile, author: "me", colors: { ...validFile.colors, extra: "#000" } });
-		assert.deepEqual(out, validFile);
-	});
-
-	it("names the first bad field", () => {
-		const { error: _drop, ...noError } = validFile.colors;
-		const cases: Array<[unknown, RegExp]> = [
-			[[1], /JSON object/],
-			[{ ...validFile, name: "  " }, /name/],
-			[{ ...validFile, mode: "sepia" }, /mode/],
-			[{ ...validFile, colors: "red" }, /colors must be an object/],
-			[{ ...validFile, colors: noError }, /colors\.error/],
-			[{ ...validFile, colors: { ...validFile.colors, text: "white" } }, /colors\.text/],
-		];
-		for (const [raw, message] of cases) {
-			const parsed = parseThemeFile(raw);
-			assert.equal(parsed.ok, false, JSON.stringify(raw));
-			assert.match(!parsed.ok ? parsed.error : "", message);
-		}
-	});
-
-	it("ids are name slugs, accents folded", () => {
-		assert.equal(themeIdFromName("Rosé Pine Moon"), "rose-pine-moon");
-		assert.equal(themeIdFromName("  My   Ayu!! "), "my-ayu");
-		assert.equal(themeIdFromName("!!!"), "");
-		assert.equal(themeIdFromName(`${"a".repeat(63)} b`), "a".repeat(63), "trim after truncation");
-		assert.equal(themeIdFromName("a".repeat(100)), "a".repeat(64));
-	});
-});
+const claudeDark = BUILTIN_THEMES.find((t) => t.id === "claude-dark")!;
+const claudeLight = BUILTIN_THEMES.find((t) => t.id === "claude-light")!;
 
 describe("presets", () => {
-	it("every preset is a valid theme file with a unique id matching its name", () => {
-		const ids = new Set<string>();
-		for (const t of BUILTIN_THEMES) {
-			assert.ok(sanitizeThemeFile(t), t.id);
-			assert.ok(!ids.has(t.id), `duplicate ${t.id}`);
-			ids.add(t.id);
-			assert.equal(t.id, themeIdFromName(t.name));
-			assert.equal(t.builtin, true);
-		}
-		assert.deepEqual([...ids], [
-			"default", "catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
-			"rose-pine", "rose-pine-dawn", "gruvbox-dark", "ivory", "pastel", "nvchad-onedark",
+	it("two presets, unique ids, every color a hex; Claude Dark is the default", () => {
+		assert.deepEqual(BUILTIN_THEMES.map((t) => [t.id, t.name, t.mode]), [
+			["claude-dark", "Claude Dark", "dark"],
+			["claude-light", "Claude Light", "light"],
 		]);
+		for (const t of BUILTIN_THEMES) {
+			assert.deepEqual(Object.keys(t.colors).sort(), [...THEME_COLOR_KEYS].sort(), t.id);
+			for (const key of THEME_COLOR_KEYS) assert.match(t.colors[key], /^#[0-9a-f]{6}$/i, `${t.id}.${key}`);
+			assert.equal(isBuiltinThemeId(t.id), true, t.id);
+		}
+		assert.equal(DEFAULT_THEME_ID, "claude-dark");
+		assert.equal(DEFAULT_THEME, claudeDark);
+		assert.equal(claudeDark.colors.background, "#262624");
+		assert.equal(claudeLight.colors.background, "#faf9f5");
 	});
 
-	it("an unknown or removed id resolves to Default", () => {
+	it("retired light ids resolve to Claude Light; every other unknown or retired id to Claude Dark", () => {
 		assert.equal(resolveTheme(undefined), DEFAULT_THEME);
-		assert.equal(resolveTheme("gone"), DEFAULT_THEME);
-		const custom: Theme = { ...validFile, mode: "dark", id: "my-ayu", builtin: false };
-		assert.equal(resolveTheme("my-ayu", [custom]), custom);
+		assert.equal(resolveTheme(null), DEFAULT_THEME);
+		assert.equal(resolveTheme("claude-light"), claudeLight);
+		for (const id of ["catppuccin-latte", "rose-pine-dawn", "ivory", "pastel"]) {
+			assert.equal(resolveTheme(id), claudeLight, id);
+			assert.equal(isBuiltinThemeId(id), false, id);
+		}
+		for (const id of ["default", "catppuccin-mocha", "gruvbox-dark", "rose-pine", "my-ayu", "gone"]) {
+			assert.equal(resolveTheme(id), claudeDark, id);
+			assert.equal(isBuiltinThemeId(id), false, id);
+		}
 	});
 });
 
@@ -92,7 +65,7 @@ function cssBlock(css: string, selector: string): Map<string, string> {
 }
 
 describe("themeVars — the adapter", () => {
-	it("Default reproduces app/globals.css's literals exactly", () => {
+	it("Claude Dark reproduces app/globals.css's literals exactly", () => {
 		const css = fs.readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
 		const block = cssBlock(css, ":root,\n.dark");
 		for (const [token, value] of Object.entries(themeVars(DEFAULT_THEME.colors, "dark"))) {
@@ -101,34 +74,33 @@ describe("themeVars — the adapter", () => {
 	});
 
 	it("the hover surface derives from surface; the theme accent goes to --lh-accent", () => {
-		const dark = themeVars(mocha.colors, "dark");
-		assert.equal(dark["--accent"], "#3f4052", "surface #313244 + 14 per channel");
-		assert.equal(dark["--lh-accent"], mocha.colors.accent);
-		assert.equal(dark["--ring"], mocha.colors.accent);
-		const latte = BUILTIN_THEMES.find((t) => t.id === "catppuccin-latte")!;
-		assert.equal(themeVars(latte.colors, "light")["--accent"], "#d8dbe1", "light hovers darken: mantle #e6e9ef − 14");
+		const dark = themeVars(claudeDark.colors, "dark");
+		assert.equal(dark["--accent"], "#3e3e3c", "surface #30302e + 14 per channel");
+		assert.equal(dark["--lh-accent"], claudeDark.colors.accent);
+		assert.equal(dark["--ring"], claudeDark.colors.accent);
+		assert.equal(themeVars(claudeLight.colors, "light")["--accent"], "#e2e0d8", "light hovers darken: surface #f0eee6 − 14");
 	});
 
 	it("emphasis and status inks come straight from the theme", () => {
-		const v = themeVars(mocha.colors, "dark");
-		assert.equal(v["--lh-ink-strong"], mocha.colors.bold);
-		assert.equal(v["--lh-ink-italic"], mocha.colors.italic);
-		assert.equal(v["--lh-ink-code"], mocha.colors.code);
-		assert.equal(v["--lh-error"], mocha.colors.error);
-		assert.equal(v["--destructive"], mocha.colors.error);
-		assert.equal(v["--lh-success"], mocha.colors.success);
-		assert.equal(v["--lh-warning"], mocha.colors.warning);
+		const v = themeVars(claudeDark.colors, "dark");
+		assert.equal(v["--lh-ink-strong"], claudeDark.colors.bold);
+		assert.equal(v["--lh-ink-italic"], claudeDark.colors.italic);
+		assert.equal(v["--lh-ink-code"], claudeDark.colors.code);
+		assert.equal(v["--lh-error"], claudeDark.colors.error);
+		assert.equal(v["--destructive"], claudeDark.colors.error);
+		assert.equal(v["--lh-success"], claudeDark.colors.success);
+		assert.equal(v["--lh-warning"], claudeDark.colors.warning);
 	});
 });
 
 describe("effectiveColors — overrides over the theme", () => {
 	it("no overrides = the theme", () => {
-		assert.deepEqual(effectiveColors(mocha, undefined), mocha.colors);
-		assert.deepEqual(effectiveColors(mocha, { background: null, colors: { warning: null } }), mocha.colors);
+		assert.deepEqual(effectiveColors(claudeDark, undefined), claudeDark.colors);
+		assert.deepEqual(effectiveColors(claudeDark, { background: null, colors: { warning: null } }), claudeDark.colors);
 	});
 
 	it("each override wins from its home: background, mdRendering inks, colors", () => {
-		const c = effectiveColors(mocha, {
+		const c = effectiveColors(claudeDark, {
 			background: "#101010",
 			mdRendering: { boldColor: "#ff0000", italicColor: "#00ff00" },
 			colors: { warning: "#fab387", surface: "#222" },
@@ -138,7 +110,7 @@ describe("effectiveColors — overrides over the theme", () => {
 		assert.equal(c.italic, "#00ff00");
 		assert.equal(c.warning, "#fab387");
 		assert.equal(c.surface, "#222");
-		assert.equal(c.text, mocha.colors.text);
+		assert.equal(c.text, claudeDark.colors.text);
 	});
 });
 
@@ -149,14 +121,5 @@ describe("graph edges", () => {
 		}
 		const view = fs.readFileSync(new URL("../components/graph-view.tsx", import.meta.url), "utf8");
 		assert.match(view, /edge: tokenHex\("--muted-foreground"\)/);
-	});
-});
-
-describe("exportThemeFile", () => {
-	it("is the theme with every override applied, all 12 keys", () => {
-		const out = exportThemeFile(mocha, { colors: { warning: "#fab387" } });
-		assert.deepEqual(out, { name: "Catppuccin Mocha", mode: "dark", colors: { ...mocha.colors, warning: "#fab387" } });
-		assert.deepEqual(Object.keys(out.colors).sort(), [...THEME_COLOR_KEYS].sort());
-		assert.ok(sanitizeThemeFile(out), "an export is always importable");
 	});
 });

@@ -9,31 +9,43 @@
  * downloaded by the workflow's own gh steps).
  *
  * Every expected file name below was verified against the INSTALLED
- * builder (app-builder-lib 26.15.3) — these are the artifacts it actually
- * emits for this repo's electron-builder.yml, not pattern guesses:
+ * builder (app-builder-lib 26.16.1) — these are the artifacts it actually
+ * emits for this repo's electron-builder.yml, not pattern guesses. The
+ * productName "Lumen Study" contains a space, so the file written to dist/
+ * ("Lumen Study-<v>-arm64.dmg") is NOT the GitHub asset name: GitHub only
+ * accepts [0-9A-Za-z._-], and where a target computes a safeArtifactName
+ * (computeSafeArtifactNameIfNeeded: a space is the only problem, so each
+ * space becomes "-") the GitHub publisher uploads under it and the feeds
+ * reference it. The names below are the GITHUB ASSET names:
  *
  *   mac (dmg + zip, arm64; no user artifactName there):
- *     dmg    LearnHarness-<v>-arm64.dmg       + .blockmap (createBlockmap)
- *     zip    LearnHarness-<v>-arm64-mac.zip   + .blockmap (createBlockmap;
- *            Squirrel.Mac updates from the ZIP — it IS the updater payload)
+ *     dmg    Lumen-Study-<v>-arm64.dmg       + .blockmap (createBlockmap
+ *            with the dmg's safe name)
+ *     zip    Lumen-Study-<v>-arm64-mac.zip   (Squirrel.Mac updates from the
+ *            ZIP — it IS the updater payload)
+ *            + Lumen.Study-<v>-arm64-mac.zip.blockmap — the one exception:
+ *            ArchiveTarget passes the ZIP's RAW artifact name to
+ *            createBlockmap as the blockmap's "safe" name, so it is uploaded
+ *            WITH its space and GitHub's own asset renaming turns the space
+ *            into "." (GitHub's documented rename; not yet observed on a
+ *            release of this repo — v1.0.0 shipped Windows assets only).
  *     feed   latest-mac.yml — files[0] is the ZIP (writeUpdateInfoFiles
  *            sorts zip first) and the legacy top-level path/sha512 point
  *            at it.
  *   win (nsis x64; artifactName "${productName}-${version}-${arch}-setup.${ext}"):
- *     exe    LearnHarness-<v>-x64-setup.exe   + .blockmap (createBlockmap)
+ *     exe    Lumen-Study-<v>-x64-setup.exe   + .blockmap (createBlockmap
+ *            with the exe's safe name; both names confirmed on v1.0.0)
  *     feed   latest.yml — a single file entry, the exe.
  *   linux (AppImage + deb, x64; artifactName "${productName}-${version}-${arch}.${ext}"
  *            is user-forced at the linux level, so it overrides BOTH targets'
  *            default name formats, and ${arch} expands per target ext:
  *            x64→x86_64 for AppImage, x64→amd64 for deb):
- *     image  LearnHarness-<v>-x86_64.AppImage (no blockmap in 26.15.3)
- *     deb    LearnHarness-<v>-amd64.deb       (no blockmap)
+ *     image  Lumen-Study-<v>-x86_64.AppImage (no blockmap in 26.16.1)
+ *     deb    Lumen-Study-<v>-amd64.deb       (no blockmap)
  *     feed   latest-linux.yml — the AppImage and deb entries merged by
  *            writeUpdateInfoFiles (order not deterministic; checked as a set).
  *
- * GitHub asset names equal these file names (all are already "safe" GitHub
- * names, so electron-publish uploads under the plain name) and every yml
- * files[].url equals the uploaded asset name.
+ * Every yml files[].url (and legacy path) is the uploaded safe asset name.
  *
  * Draft selection is FAIL-CLOSED and replicates the existing matching used
  * by the workflow's draft job and electron-builder's GitHub publisher:
@@ -104,8 +116,16 @@ type Issues = Issue[];
 // Version + expected assets
 // ---------------------------------------------------------------------------
 
-/** Verified product name spelled into every artifact (electron-builder.yml productName). */
-const PRODUCT_NAME = "LearnHarness";
+/** Verified product name spelled into every dist/ file name (electron-builder.yml productName). */
+const PRODUCT_NAME = "Lumen Study";
+/** Verified package.json name (the builder's appInfo.name). */
+const PACKAGE_NAME = "lumen-study";
+/** The product name inside GitHub asset names electron-builder made safe
+ *  itself (each space → "-"); the feeds reference these. */
+const SAFE_PRODUCT_NAME = PRODUCT_NAME.replace(/ /g, "-");
+/** The product name inside the one asset uploaded with its raw spaced name
+ *  (the mac ZIP blockmap), after GitHub's asset renaming (each space → "."). */
+const GITHUB_RENAMED_PRODUCT_NAME = PRODUCT_NAME.replace(/ /g, ".");
 
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
@@ -119,22 +139,27 @@ export function checkVersion(version: unknown): { ok: true; version: string } | 
 /** The exact asset set the installed builder emits for this repo's config. */
 export function expectedAssets(version: string): ExpectedAssets {
 	const mac = {
-		dmg: `${PRODUCT_NAME}-${version}-arm64.dmg`,
-		zip: `${PRODUCT_NAME}-${version}-arm64-mac.zip`,
+		dmg: `${SAFE_PRODUCT_NAME}-${version}-arm64.dmg`,
+		zip: `${SAFE_PRODUCT_NAME}-${version}-arm64-mac.zip`,
 		feed: "latest-mac.yml",
 	};
 	const win = {
-		exe: `${PRODUCT_NAME}-${version}-x64-setup.exe`,
+		exe: `${SAFE_PRODUCT_NAME}-${version}-x64-setup.exe`,
 		feed: "latest.yml",
 	};
 	const linux = {
-		appImage: `${PRODUCT_NAME}-${version}-x86_64.AppImage`,
-		deb: `${PRODUCT_NAME}-${version}-amd64.deb`,
+		appImage: `${SAFE_PRODUCT_NAME}-${version}-x86_64.AppImage`,
+		deb: `${SAFE_PRODUCT_NAME}-${version}-amd64.deb`,
 		feed: "latest-linux.yml",
 	};
 	// Sidecar differential-update blockmaps: emitted for dmg, mac zip and
-	// NSIS exe (createBlockmap); AppImage/deb have none in app-builder-lib 26.15.3.
-	const blockmaps = [mac.dmg, mac.zip, win.exe].map((name) => `${name}.blockmap`);
+	// NSIS exe (createBlockmap); AppImage/deb have none in app-builder-lib 26.16.1.
+	// The ZIP's blockmap is uploaded under its raw spaced name (see header).
+	const blockmaps = [
+		`${mac.dmg}.blockmap`,
+		`${GITHUB_RENAMED_PRODUCT_NAME}-${version}-arm64-mac.zip.blockmap`,
+		`${win.exe}.blockmap`,
+	];
 	return {
 		version,
 		mac,
@@ -259,7 +284,7 @@ export function verifyConfigAssumptions(config: unknown, pkg: unknown): { ok: tr
 	const errors: Issues = [];
 	const bad = (message: string) => errors.push(message);
 	if (!isPlainObject(pkg) || typeof pkg.version !== "string") bad("package.json has no string version");
-	if (!isPlainObject(pkg) || pkg.name !== "learnharness") bad("package.json name is no longer \"learnharness\"");
+	if (!isPlainObject(pkg) || pkg.name !== PACKAGE_NAME) bad(`package.json name is no longer "${PACKAGE_NAME}"`);
 	if (!isPlainObject(config)) {
 		return { ok: false, errors: ["electron-builder.yml did not parse to a mapping", ...errors] };
 	}

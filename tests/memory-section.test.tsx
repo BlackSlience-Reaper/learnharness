@@ -51,6 +51,9 @@ async function fixture(
 		Element: dom.window.Element, Node: dom.window.Node, CustomEvent: dom.window.CustomEvent,
 		IS_REACT_ACT_ENVIRONMENT: true,
 		fetch: (async (url: unknown, init?: RequestInit) => {
+			// The memory agents' model rows read the shared catalog; it is not
+			// part of what the section itself asks for.
+			if (String(url) === "/api/models") return Response.json({ models: [], providers: [], slots: {}, defaults: {} });
 			const call = { url: String(url), method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
 			calls.push(call);
 			const res = respond(call);
@@ -67,7 +70,7 @@ async function fixture(
 	const need = (testid: string) => { const el = $(testid); assert.ok(el, `missing ${testid}`); return el; };
 	try {
 		await run({
-			render: async (node) => { await act(async () => { root.render(node); }); await settle(); },
+			render: async (node) => { await act(async () => { root.render(<InteractionLayersProvider>{node}</InteractionLayersProvider>); }); await settle(); },
 			$,
 			click: async (testid) => {
 				await act(async () => { need(testid).dispatchEvent(new dom.window.Event("click", { bubbles: true, cancelable: true })); });
@@ -100,6 +103,7 @@ async function fixture(
 }
 
 const { MemorySection } = await import("../components/settings/memory-section.tsx");
+const { InteractionLayersProvider } = await import("../components/interaction-layers.tsx");
 
 it("lists the Profile and topics, and loads a topic's entries when it is opened", async () => {
 	await fixture((call) => {
@@ -107,7 +111,7 @@ it("lists the Profile and topics, and loads a topic's entries when it is opened"
 		if (call.url === "/api/memory/topics/t_1?projectId=default") return Response.json({ topic: PROB });
 		return undefined;
 	}, async ({ render, $, click, calls }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.ok($("memory-topic-profile"));
 		assert.match($("memory-topic-toggle-t_1")!.textContent!, /Probability.*Conditional probability trips them up/);
 		assert.match($("memory-row-capacity")!.textContent!, /1\.2k of 500k tok used/);
@@ -137,7 +141,7 @@ it("the learner's edits go through /api/memory/ops and a rejection is shown", as
 		}
 		return undefined;
 	}, async ({ render, $, click, type, submit, calls }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		await click("memory-topic-toggle-profile");
 		assert.equal($("memory-topic-delete"), null, "the Profile cannot be deleted");
 		await type("memory-entry-add-profile", "  Prefers examples first ");
@@ -167,7 +171,7 @@ it("a topic can be created by hand, and a rejected name keeps the form open", as
 		}
 		return undefined;
 	}, async ({ render, $, click, type, submit, calls }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		await click("memory-topic-new");
 		assert.equal(($("memory-topic-new-save") as HTMLButtonElement).disabled, true, "both fields are required");
 		await type("memory-topic-new-name", " Probability ");
@@ -187,7 +191,7 @@ it("the switches compose over the stored section, and auto-update dims with memo
 	const writes: MemorySettings[] = [];
 	await fixture((call) => call.url === VIEW ? Response.json(viewOf([PROFILE])) : undefined, async ({ render, $, click }) => {
 		const stored: MemorySettings = { capacityTokens: 20_000, enabled: false };
-		await render(<MemorySection memory={stored} projectId="default" onSectionChange={(next) => { writes.push(next); return true; }} />);
+		await render(<MemorySection memory={stored} projectId="default" onSectionChange={(next) => { writes.push(next); return true; }} agent={undefined} onAgentChange={() => {}} />);
 		assert.equal($("toggle-memory-enabled")!.getAttribute("aria-checked"), "false");
 		assert.equal(($("toggle-memory-auto-update") as HTMLButtonElement).disabled, true);
 		await click("toggle-memory-enabled");
@@ -202,7 +206,7 @@ it("Clear project topics asks first, then deletes the project's topics and keeps
 		if (call.url === VIEW) return Response.json(viewOf([PROFILE, PROB]));
 		return undefined;
 	}, async ({ render, $, click }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.equal($("memory-run-intake")!.textContent, "Run intake again");
 		assert.equal($("memory-run-intake")!.getAttribute("href"), "/chat/new?mode=intake");
 		assert.equal($("memory-clear")!.textContent, "Clear project topics");
@@ -220,7 +224,7 @@ it("Clear project topics asks first, then deletes the project's topics and keeps
 
 it("nothing to clear while the project has no topics, even with a Profile", async () => {
 	await fixture((call) => call.url === VIEW ? Response.json(viewOf([PROFILE])) : undefined, async ({ render, $ }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.equal(($("memory-clear") as HTMLButtonElement).disabled, true);
 	});
 });
@@ -235,7 +239,7 @@ it("every request names the section's project", async () => {
 		if (call.url === "/api/memory" && call.method === "DELETE") return Response.json(viewOf([PROFILE]));
 		return undefined;
 	}, async ({ render, click, type, submit, calls }) => {
-		await render(<MemorySection memory={undefined} projectId="physics" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="physics" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		await click("memory-topic-toggle-t_1");
 		await click("memory-entry-delete");
 		await type("memory-instruct-input", "tidy up");
@@ -262,7 +266,7 @@ it("the instruction box runs one instruction, shows the reply and refreshes the 
 		}
 		return undefined;
 	}, async ({ render, $, type, submit, calls }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.equal(($("memory-instruct-send") as HTMLButtonElement).disabled, true);
 		await type("memory-instruct-input", "note that probability is hard for me");
 		await submit("memory-instruct-form");
@@ -279,17 +283,17 @@ it("a model that is not ready is said plainly, and the instruction is kept", asy
 		if (call.url === "/api/memory/instruct") return Response.json({ error: "models_not_configured", missing: ["strong"] }, { status: 503 });
 		return undefined;
 	}, async ({ render, $, type, submit }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		await type("memory-instruct-input", "merge my topics");
 		await submit("memory-instruct-form");
-		assert.match($("memory-instruct-error")!.textContent!, /Strong model is not ready/);
+		assert.match($("memory-instruct-error")!.textContent!, /The memory manager's model is not ready\./);
 		assert.equal(($("memory-instruct-input") as HTMLTextAreaElement).value, "merge my topics");
 	});
 });
 
 it("an unreadable memory shows the reason instead of an empty list", async () => {
 	await fixture((call) => call.url === VIEW ? Response.json({ error: "Could not read memory. Its data is invalid or newer than this app." }, { status: 500 }) : undefined, async ({ render, $ }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.match($("memory-load-error")!.textContent!, /invalid or newer/);
 		assert.equal($("memory-group-topics"), null);
 		assert.ok($("memory-row-enabled"), "the switches still render");
@@ -301,7 +305,7 @@ it("an empty project view shows the intake empty state and nothing to clear", as
 		if (call.url === VIEW) return Response.json(viewOf([{ ...PROFILE, entries: [] }]));
 		return undefined;
 	}, async ({ render, $ }) => {
-		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} />);
+		await render(<MemorySection memory={undefined} projectId="default" onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />);
 		assert.match($("memory-topics-empty")!.textContent!, /^Nothing yet\. Run an intake/);
 		assert.equal($("memory-run-intake")!.textContent, "Run intake");
 		assert.equal(($("memory-clear") as HTMLButtonElement).disabled, true);
@@ -322,7 +326,7 @@ it("switching project folds the open topic and the confirmation, and a late answ
 		if (call.url === "/api/memory/topics/t_1?projectId=default") return Response.json({ topic: PROB });
 		return undefined;
 	}, async ({ render, $, click, settle }) => {
-		const section = (projectId: string) => <MemorySection memory={undefined} projectId={projectId} onSectionChange={() => true} />;
+		const section = (projectId: string) => <MemorySection memory={undefined} projectId={projectId} onSectionChange={() => true} agent={undefined} onAgentChange={() => {}} />;
 		await render(section("default"));
 		await click("memory-topic-toggle-t_1");
 		assert.ok($("memory-topic-body-t_1"));

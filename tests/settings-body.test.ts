@@ -128,18 +128,14 @@ describe("parseAppearanceSettingsBody", () => {
 		const r = parseAppearanceSettingsBody({
 			theme: "catppuccin-latte",
 			background: "#ffffff",
-			fontFamily: "Some Font",
 			proseFontSize: 20,
-			sessionNameSerif: false,
 			mdRendering: { headingWeight: 700, boldColor: "#ff8800", italicColor: null },
 		});
 		assert.ok(r.ok);
 		assert.deepEqual(r.settings, {
 			theme: "catppuccin-latte",
 			background: "#ffffff",
-			fontFamily: "Some Font",
 			proseFontSize: 20,
-			sessionNameSerif: false,
 			mdRendering: { headingWeight: 700, boldColor: "#ff8800", italicColor: null },
 		});
 	});
@@ -149,11 +145,8 @@ describe("parseAppearanceSettingsBody", () => {
 			{ theme: "Sepia!" },
 			{ background: "blue" },
 			{ background: 42 },
-			{ fontFamily: "" },
-			{ fontFamily: 12 },
 			{ proseFontSize: 30 },
 			{ proseFontSize: 64.5 },
-			{ sessionNameSerif: 1 },
 			{ mdRendering: { headingWeight: 1000 } },
 			{ mdRendering: { boldColor: "red" } },
 		];
@@ -167,7 +160,7 @@ describe("parseAppearanceSettingsBody", () => {
 		assert.ok(parseAppearanceSettingsBody({ mdRendering: { headingWeight: 900 } }));
 		assert.ok(parseAppearanceSettingsBody({ background: "#abc" }));
 		// null = "the theme's color" — explicit, valid
-		assert.ok(parseAppearanceSettingsBody({ background: null, fontFamily: null }));
+		assert.ok(parseAppearanceSettingsBody({ background: null }));
 	});
 
 	it("accepts a theme id and color overrides, rejects bad values", () => {

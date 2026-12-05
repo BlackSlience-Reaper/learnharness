@@ -594,6 +594,9 @@ describe("plugin frontend surface and native importer", () => {
 		const saved = new Map(keys.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
 		Object.assign(globalThis, { window: dom.window, self: dom.window, document: dom.document, HTMLElement: dom.window.HTMLElement,
 			fetch: async () => { throw new Error("Core settings unavailable"); }, IS_REACT_ACT_ENVIRONMENT: true });
+		// linkedom has no scrollTo; the Settings dialog opens each page at its top.
+		const scrollTo = Object.getOwnPropertyDescriptor(dom.window.HTMLElement.prototype, "scrollTo");
+		Object.assign(dom.window.HTMLElement.prototype, { scrollTo() {} });
 		let activated = 0, settingsMounts = 0, settingsCleanups = 0, activeSources = 0, enabled = true, refreshPosts = 0;
 		let pendingRefresh: ReturnType<typeof deferred<Response>> | undefined;
 		const actions: string[] = [], events: ServerEvent[] = [];
@@ -674,6 +677,8 @@ describe("plugin frontend surface and native importer", () => {
 		} finally {
 			await act(async () => { root.unmount(); });
 			assert.equal(activeSources, 0);
+			if (scrollTo) Object.defineProperty(dom.window.HTMLElement.prototype, "scrollTo", scrollTo);
+			else Reflect.deleteProperty(dom.window.HTMLElement.prototype, "scrollTo");
 			for (const key of keys) {
 				const descriptor = saved.get(key);
 				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -707,7 +712,7 @@ describe("plugin frontend surface and native importer", () => {
 	});
 	it("Settings explains trusted local code, broad access, restart recovery and directory install/refresh", () => {
 		const html = renderToStaticMarkup(<PluginsSection />);
-		for (const copy of ["trusted local code", "broad file and network access", "not sandboxed", "restarting LearnHarness", "disabled by default", "Refresh plugins", "How to install a plugin", "Build a plugin", "Download authoring skill", "npm run build", "Prebuilt packages", "Preserve", "data/"]) assert.ok(html.includes(copy), copy);
+		for (const copy of ["trusted local code", "broad file and network access", "not sandboxed", "restarting Lumen Study", "disabled by default", "Refresh plugins", "How to install a plugin", "Build a plugin", "Download authoring skill", "npm run build", "Prebuilt packages", "Preserve", "data/"]) assert.ok(html.includes(copy), copy);
 		const document = parseHTML(html).document;
 		const help = document.querySelector('[data-testid="plugin-install-help"]')!;
 		assert.equal(help.hasAttribute("open"), false);

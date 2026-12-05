@@ -27,47 +27,35 @@ import type { AgentSettings, AuthKeyStatus, ModelsSettings } from "../src/core";
 import { resolveSettings, slotsConfigured } from "../src/core";
 import { setupStage } from "../components/setup-dialog.tsx";
 
-const mocha = BUILTIN_THEMES.find((t) => t.id === "catppuccin-mocha")!;
+const claudeLight = BUILTIN_THEMES.find((t) => t.id === "claude-light")!;
 
 describe("resolveAppearance — delta over factory", () => {
 	it("absent everything = the factory view", () => {
 		const a = resolveAppearance(undefined);
-		assert.equal(a.theme, "default");
+		assert.equal(a.theme, "claude-dark");
 		assert.equal(a.background, null);
 		assert.deepEqual(a.colors, {});
-		assert.equal(a.fontFamily, null);
 		assert.equal(a.proseFontSize, 16);
-		assert.equal(a.sessionNameSerif, true);
 		assert.deepEqual(a.mdRendering, { headingWeight: 900, boldColor: null, italicColor: null });
 	});
 
 	it("explicit deltas win field-by-field", () => {
-		const a = resolveAppearance({ proseFontSize: 20, fontFamily: "Iowan Old Style", theme: "rose-pine" });
+		const a = resolveAppearance({ proseFontSize: 20, theme: "claude-light" });
 		assert.equal(a.proseFontSize, 20);
-		assert.equal(a.fontFamily, "Iowan Old Style");
-		assert.equal(a.theme, "rose-pine");
+		assert.equal(a.theme, "claude-light");
 		assert.equal(a.background, null);
 	});
 });
 
 describe("appearanceVars — the mapping the provider applies", () => {
-	it("factory appearance on Default: the Default palette plus the type tokens", () => {
+	it("factory appearance on Claude Dark: the Claude Dark palette plus the type tokens", () => {
 		const vars = appearanceVars(resolveAppearance(undefined), DEFAULT_THEME);
-		assert.equal(vars["--background"], "#141414");
-		assert.equal(vars["--accent"], "#2a2a2a", "the hover surface keeps its hand-picked value");
-		assert.equal(vars["--lh-ink-strong"], "#e6e6e6", "emphasis = text on Default");
+		assert.equal(vars["--background"], "#262624");
+		assert.equal(vars["--accent"], "#3e3e3c", "the hover surface sits one step off surface");
+		assert.equal(vars["--lh-ink-strong"], "#ffffff", "emphasis = Claude Dark's bold ink");
 		assert.equal(vars["--lh-prose-size"], "16px");
 		assert.equal(vars["--lh-heading-weight"], "900");
-		assert.equal(vars["--font-prose"], undefined, "no font override at factory");
-		assert.equal(vars["--font-title"], undefined, "CMU stays");
-	});
-
-	it("JetBrains Mono renders from the bundled face when it is not installed", () => {
-		const vars = appearanceVars(resolveAppearance({ fontFamily: "JetBrains Mono" }), mocha);
-		assert.equal(
-			vars["--font-prose"],
-			`"JetBrains Mono", var(--font-jetbrains), var(--font-sans3), ui-sans-serif, system-ui, sans-serif`,
-		);
+		assert.equal(vars["--lh-transcript-max"], undefined, "no width override at factory");
 	});
 
 	it("full delta: every knob lands on its token, overrides over the theme", () => {
@@ -75,29 +63,20 @@ describe("appearanceVars — the mapping the provider applies", () => {
 			resolveAppearance({
 				background: "#101820",
 				colors: { warning: "#fab387" },
-				fontFamily: "Georgia",
 				proseFontSize: 18,
-				sessionNameSerif: false,
+				transcriptMaxWidth: 48,
 				mdRendering: { headingWeight: 700, boldColor: "#ff0000", italicColor: "#00ff00" },
 			}),
-			mocha,
+			claudeLight,
 		);
 		assert.equal(vars["--background"], "#101820");
-		assert.equal(vars["--card"], mocha.colors.surface, "un-overridden colors stay the theme's");
+		assert.equal(vars["--card"], claudeLight.colors.surface, "un-overridden colors stay the theme's");
 		assert.equal(vars["--lh-warning"], "#fab387");
-		assert.equal(vars["--font-prose"], `"Georgia", var(--font-sans3), ui-sans-serif, system-ui, sans-serif`);
 		assert.equal(vars["--lh-prose-size"], "18px");
-		assert.equal(vars["--font-title"], "var(--font-prose)", "serif off → titles follow the prose font");
+		assert.equal(vars["--lh-transcript-max"], "48rem");
 		assert.equal(vars["--lh-heading-weight"], "700");
 		assert.equal(vars["--lh-ink-strong"], "#ff0000");
 		assert.equal(vars["--lh-ink-italic"], "#00ff00");
-	});
-
-	it("sessionNameSerif false alone: only the title token changes", () => {
-		const factory = appearanceVars(resolveAppearance(undefined), DEFAULT_THEME);
-		assert.deepEqual(appearanceVars(resolveAppearance({ sessionNameSerif: false }), DEFAULT_THEME), {
-			...factory, "--font-title": "var(--font-prose)",
-		});
 	});
 });
 
@@ -106,18 +85,16 @@ describe("staleVarNames — the removal half of application (owner repro: resets
 		const fullDelta = appearanceVars(
 			resolveAppearance({
 				background: "#101820",
-				fontFamily: "Georgia",
-				sessionNameSerif: false,
+				transcriptMaxWidth: 48,
 				mdRendering: { headingWeight: 700, boldColor: "#ff0000", italicColor: "#00ff00" },
 			}),
 			DEFAULT_THEME,
 		);
 		const factory = appearanceVars(resolveAppearance(undefined), DEFAULT_THEME);
 		const stale = staleVarNames(Object.keys(fullDelta), factory);
-		assert.ok(stale.includes("--font-prose"));
-		assert.ok(stale.includes("--font-title"), "serif toggle back ON must clear the title override");
+		assert.ok(stale.includes("--lh-transcript-max"), "width back to Full must clear the width override");
 		assert.ok(!stale.includes("--background"), "a theme always sets every color");
-		assert.equal(factory["--background"], "#141414", "an emptied background is the theme's again");
+		assert.equal(factory["--background"], "#262624", "an emptied background is the theme's again");
 		assert.ok(!stale.includes("--lh-prose-size"), "always-applied tokens never go stale");
 	});
 
@@ -128,8 +105,8 @@ describe("staleVarNames — the removal half of application (owner repro: resets
 
 describe("Colors block compose helpers — overrides in their two homes", () => {
 	const before = {
-		theme: "catppuccin-mocha",
-		fontFamily: "Georgia",
+		theme: "claude-light",
+		proseFontSize: 18,
 		background: "#101010",
 		colors: { warning: "#fab387" },
 		mdRendering: { headingWeight: 700, boldColor: "#ff0000" },
@@ -146,10 +123,10 @@ describe("Colors block compose helpers — overrides in their two homes", () => 
 	it("writes each key to its home and carries the rest of the section", () => {
 		const bold = composeColorOverride(before, "bold", "#00ff00");
 		assert.deepEqual(bold.mdRendering, { headingWeight: 700, boldColor: "#00ff00" });
-		assert.equal(bold.theme, "catppuccin-mocha");
+		assert.equal(bold.theme, "claude-light");
 		const surface = composeColorOverride(before, "surface", "#222222");
 		assert.deepEqual(surface.colors, { warning: "#fab387", surface: "#222222" });
-		assert.equal(surface.fontFamily, "Georgia");
+		assert.equal(surface.proseFontSize, 18);
 	});
 
 	it("an empty commit returns the key to the theme", () => {
@@ -159,8 +136,8 @@ describe("Colors block compose helpers — overrides in their two homes", () => 
 
 	it("Reset all clears every color and keeps the theme and type knobs", () => {
 		assert.deepEqual(clearColorOverrides(before), {
-			theme: "catppuccin-mocha",
-			fontFamily: "Georgia",
+			theme: "claude-light",
+			proseFontSize: 18,
 			mdRendering: { headingWeight: 700 },
 		});
 	});

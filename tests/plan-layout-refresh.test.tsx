@@ -11,7 +11,13 @@ const plan = {
 
 test("real-font plan measurement follows geometry, font and visibility changes, not fresh record identities", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
-	const fonts = Object.assign(new EventTarget(), { ready: Promise.resolve() });
+	// A FontFaceSet is list-like: the layout key counts its loaded faces.
+	const faces: Array<{ status: string }> = [];
+	const fonts = Object.assign(new EventTarget(), {
+		ready: Promise.resolve(),
+		forEach: (callback: (face: { status: string }) => void) => faces.forEach((face) => callback(face)),
+	});
+	Object.defineProperty(fonts, "size", { get: () => faces.length });
 	Object.defineProperty(dom.document, "fonts", { value: fonts });
 	Object.defineProperty(dom.document, "createRange", { value: () => ({ setStart() {}, setEnd() {}, getClientRects: () => [] }) });
 	const frames = new Map<number, FrameRequestCallback>();
@@ -89,6 +95,7 @@ test("real-font plan measurement follows geometry, font and visibility changes, 
 		const width = Number(rootEl.firstElementChild!.getAttribute("data-width"));
 		const beforeFont = measures;
 		paintWidth = 8;
+		faces.push({ status: "loaded" });
 		await act(async () => { fonts.dispatchEvent(new Event("loadingdone")); });
 		assert.equal(measures, beforeFont + 1);
 		assert.ok(Number(rootEl.firstElementChild!.getAttribute("data-width")) > width);

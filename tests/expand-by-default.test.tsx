@@ -46,7 +46,7 @@ it("the sanitizer keeps known kinds with boolean values and drops everything els
 });
 
 it("the appearance PUT accepts per-kind booleans and rejects unknown kinds and non-booleans", () => {
-	const body = { fontFamily: "Georgia", expandByDefault: { userThinking: false, why: true, agentThinking: true } };
+	const body = { proseFontSize: 20, expandByDefault: { userThinking: false, why: true, agentThinking: true } };
 	const parsed = parseAppearanceSettingsBody(body);
 	assert.ok(parsed.ok);
 	assert.deepEqual(parsed.settings, body);
@@ -57,6 +57,10 @@ it("the appearance PUT accepts per-kind booleans and rejects unknown kinds and n
 
 it("Start expanded: three switches that write the appearance section and apply live to mounted blocks", async () => {
 	const dom = parseHTML("<html><body><div id='root'></div></body></html>");
+	// The Settings dialog opens each page at its top; linkedom has no scrollTo.
+	const elementPrototype = dom.window.HTMLElement.prototype;
+	const previousScrollTo = Object.getOwnPropertyDescriptor(elementPrototype, "scrollTo");
+	Object.assign(elementPrototype, { scrollTo() {} });
 	const writes: AppearanceSettings[] = [];
 	let acknowledge!: () => void;
 	const globals = globalThis as Record<string, unknown>;
@@ -113,5 +117,7 @@ it("Start expanded: three switches that write the appearance section and apply l
 			if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 			else delete globals[key];
 		}
+		if (previousScrollTo) Object.defineProperty(elementPrototype, "scrollTo", previousScrollTo);
+		else delete (elementPrototype as { scrollTo?: unknown }).scrollTo;
 	}
 });

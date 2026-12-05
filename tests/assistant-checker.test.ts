@@ -3,9 +3,11 @@
  * (src/agent/subagents/assistant-checker.ts): WHEN a check runs (which turns,
  * a render failure reported during or after a turn and fixed without waiting
  * for the review, one review per session)
- * and WHAT HAPPENS to its findings (the note to the teacher, the repair
- * limit, the learner's card, cost). The model call is scripted; the store is
- * the real one over an isolated LH_DATA_DIR; the wake pipeline is a spy.
+ * and WHAT HAPPENS to its findings (by severity: errors redone at once,
+ * warnings and tips redone or dismissed from the learner's card; a side
+ * correction while a question is open; cost). The model calls are scripted;
+ * the store is the real one over an isolated LH_DATA_DIR; the wake pipeline
+ * is a spy.
  */
 
 import assert from "node:assert/strict";
@@ -21,13 +23,14 @@ fs.writeFileSync(process.env.LH_AUTH_FILE, "{}\n");
 
 import type { PiEngine } from "../src/agent/models.ts";
 import type { TeachingAssistantRun } from "../src/agent/subagents/teaching-assistant.ts";
+import type { TeacherCorrection, TeacherCorrectionRun } from "../src/agent/subagents/teacher-correction.ts";
 import type { AssistantFinding } from "../src/core/contracts/chat.ts";
 import type { LhMarkerMessage, LhMessage } from "../src/core/native-messages.ts";
 import type { RenderFailure } from "../src/core/assistant-check.ts";
 const { chatStore } = await import("../src/store/chats.ts");
 const { subscribe } = await import("../src/core/events.ts");
 const { abortAssistantCheck, createAssistantChecker } = await import("../src/agent/subagents/assistant-checker.ts");
-const { ASSISTANT_STEER_INTRO, LEARNER_COMMENT_NOTE_INTRO, assistantSendText, assistantSteerId, buildAssistantCheckSteer, renderFailureKey } = await import("../src/core/assistant-check.ts");
+const { ASSISTANT_NOTE_INTRO, ASSISTANT_NOTE_NEXT_TURN_INTRO, LEARNER_COMMENT_CORRECTION_HEADER, LEARNER_COMMENT_NOTE_INTRO, assistantSendText, assistantSteerId, renderFailureKey } = await import("../src/core/assistant-check.ts");
 
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
 
@@ -60,14 +63,24 @@ function harness(opts: {
 	findings?: AssistantFinding[] | ((run: TeachingAssistantRun) => Promise<AssistantFinding[]> | AssistantFinding[]);
 	engine?: "ok" | "refused" | "unbilled";
 	automatic?: boolean;
+	/** The side correction's submission. */
+	correction?: (run: TeacherCorrectionRun) => Promise<TeacherCorrection> | TeacherCorrection;
 } = {}) {
-	const state = { running: false, runs: [] as TeachingAssistantRun[], delivered: [] as LhMarkerMessage[], deliveries: [] as Array<{ promise: Promise<void>; resolve: (value: void) => void; reject: (error: unknown) => void }>, active: 0, peak: 0 };
+	const state = { running: false, runs: [] as TeachingAssistantRun[], corrections: [] as Array<{ run: TeacherCorrectionRun; background: boolean }>, delivered: [] as LhMarkerMessage[], deliveries: [] as Array<{ promise: Promise<void>; resolve: (value: void) => void; reject: (error: unknown) => void }>, active: 0, peak: 0 };
 	let n = 0;
 	const checker = createAssistantChecker({
 		chatStore,
 		engineFor: async () => opts.engine === "refused"
 			? { ok: false as const, status: 503 as const, body: { code: "models_not_configured" } }
 			: { ok: true as const, engine: {} as PiEngine, modelId: "faux:faux", usageAdmitted: () => opts.engine !== "unbilled" },
+		correctionEngineFor: async (_chatId, background) => {
+			state.corrections.push({ run: undefined as never, background });
+			return { ok: true as const, engine: {} as PiEngine, modelId: "faux:teacher", usageAdmitted: () => true };
+		},
+		correct: async (run) => {
+			state.corrections.at(-1)!.run = run;
+			return opts.correction ? await opts.correction(run) : { edits: [], reason: "nothing to change" };
+		},
 		isTurnRunning: () => state.running,
 		automaticAllowed: () => opts.automatic ?? true,
 		deliver: (steer) => { state.delivered.push(steer); const d = deferred(); state.deliveries.push(d); return d.promise; },
@@ -228,12 +241,12 @@ describe("when a check runs", () => {
 		assert.equal(state.delivered.length, 2, "the second attempt is asked for");
 		assert.deepEqual(record(chatId).assistantChecks!.map((check) => check.failureKeys), [[`${renderFailureKey(failure)}@${first[0]!.id}`], [`${renderFailureKey(failure)}@${redo[0]!.id}`]]);
 		assert.equal(record(chatId).assistantChecks![1]!.messageId, redo[0]!.id);
-		// A third identical redo: the limit, on a card.
+		// A third identical redo: errors have no limit, so it is asked for too.
 		const again = [prose(`再画一次：\n\n${lesson}`)];
 		chatStore.saveMessages(chatId, [...record(chatId).messages, state.delivered[1]!, ...again]);
 		await checker.renderFailures(chatId, [failure]); // no message hint: the latest message that shows it
-		assert.equal(state.delivered.length, 2);
-		assert.equal(record(chatId).assistantChecks![2]!.manual, "limit");
+		assert.equal(state.delivered.length, 3);
+		assert.equal(record(chatId).assistantChecks![2]!.manual, undefined);
 		assert.equal(record(chatId).assistantChecks![2]!.messageId, again[0]!.id);
 	});
 
@@ -283,83 +296,53 @@ describe("when a check runs", () => {
 });
 
 describe("what happens to the findings", () => {
-	it("a render failure and a presentation finding go to the teacher as one note; no content card is made", async () => {
+	it("a render failure and an error the review found are two checks, each redone at once with its own note", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
+		// A presentation finding saved without a severity reads as an error.
 		const { checker, state } = harness({ findings: [diagnosis, presentation] });
 		const events: string[] = [];
 		const stop = subscribe((event) => { if (event.type === "assistant-checks-changed" && event.chatId === chatId) events.push(event.type); });
 		await checker.renderFailures(chatId, []); // nothing reported: no-op
+		assert.equal(events.length, 0);
 		state.running = true;
 		await checker.renderFailures(chatId, [failure]);
 		state.running = false;
 		await checker.turnSettled(chatId, idsOf(turn));
 		stop();
-		assert.equal(state.delivered.length, 1);
-		const note = state.delivered[0]!;
-		assert.equal(note.customType, "assistant-check");
-		assert.equal(note.id, assistantSteerId("ac_test_0"));
-		assert.deepEqual(note.details, { chatId, checkId: "ac_test_0", failureKeys: [`${renderFailureKey(failure)}@${turn[0]!.id}`] });
-		assert.ok(note.content.startsWith(ASSISTANT_STEER_INTRO));
-		assert.ok(note.content.includes("TeX compilation failed: Extra }, or forgotten $."));
-		assert.ok(note.content.includes("Likely cause and fix (from the teaching assistant): 给标签加花括号。"));
-		assert.ok(note.content.includes("\\draw (0,0) to[V, l=$u_O=\\pm U_Z$] (0,3);"));
-		assert.ok(note.content.includes("2. (presentation) “见上图”没有图。"));
-		const [check] = record(chatId).assistantChecks!;
-		assert.deepEqual(check, {
-			id: "ac_test_0", messageId: turn[0]!.id, at: "2026-12-04T10:00:00.000Z", findings: [diagnosis, presentation],
-			failureKeys: [`${renderFailureKey(failure)}@${turn[0]!.id}`], repair: { steerId: note.id, content: note.content },
-		});
-		assert.deepEqual(events, ["assistant-checks-changed"]);
-		assert.deepEqual(checker.list(chatId), [{ id: "ac_test_0", messageId: turn[0]!.id, at: "2026-12-04T10:00:00.000Z", findings: [diagnosis, presentation], repair: "queued" }]);
+		const key = `${renderFailureKey(failure)}@${turn[0]!.id}`;
+		const checks = record(chatId).assistantChecks!;
+		assert.equal(checks.length, 2);
+		const rendered = checks.find((check) => check.failureKeys)!;
+		const reviewed = checks.find((check) => !check.failureKeys)!;
+		assert.deepEqual(rendered.findings, [undiagnosed], "the review's own render diagnosis is dropped");
+		assert.deepEqual(reviewed.findings, [{ ...presentation, severity: "error" }]);
+		for (const check of checks) {
+			assert.equal(check.messageId, turn[0]!.id);
+			assert.deepEqual(check.redos!.map((redo) => [redo.id, redo.via, redo.findings, redo.steerId]), [["r_1", "now", [0], assistantSteerId(check.id, "r_1")]]);
+		}
+		assert.equal(state.delivered.length, 2);
+		const fix = state.delivered.find((note) => (note.details as { checkId: string }).checkId === rendered.id)!;
+		assert.equal(fix.customType, "assistant-check");
+		assert.deepEqual(fix.details, { chatId, checkId: rendered.id, failureKeys: [key] });
+		assert.ok(fix.content.startsWith(ASSISTANT_NOTE_INTRO));
+		assert.ok(fix.content.includes("TeX compilation failed: Extra }, or forgotten $."));
+		assert.ok(fix.content.includes("\\draw (0,0) to[V, l=$u_O=\\pm U_Z$] (0,3);"));
+		assert.equal(fix.content.includes("Likely cause"), false, "a reported failure is not diagnosed");
+		const other = state.delivered.find((note) => (note.details as { checkId: string }).checkId === reviewed.id)!;
+		assert.deepEqual(other.details, { chatId, checkId: reviewed.id, failureKeys: [] });
+		assert.ok(other.content.includes("1. (presentation) “见上图”没有图。"));
+		assert.ok(events.length >= 2, "each save and redo is announced");
+		assert.deepEqual(checker.list(chatId)!.map((view) => view.findings.map((finding) => [finding.severity, finding.status])), [[["error", "fixing"]], [["error", "fixing"]]]);
 	});
 
-	it("a content finding only makes a card: the teacher is not woken", async () => {
+	it("a content finding (a warning by default) only makes a card: the teacher is not woken", async () => {
 		const turn = [prose("所以 $T_2 \\approx (R_{w1}+R_3)C\\ln(\\dots)$。")];
 		const chatId = session([learner("推导周期"), ...turn]);
 		const { checker, state } = harness({ findings: [content] });
 		await checker.turnSettled(chatId, idsOf(turn));
 		assert.equal(state.delivered.length, 0);
-		assert.deepEqual(record(chatId).assistantChecks, [{ id: "ac_test_0", messageId: turn[0]!.id, at: "2026-12-04T10:00:00.000Z", findings: [content] }]);
-	});
-
-	it("after two repairs in a row the third stays on the card for the learner to send", async () => {
-		const redo = [prose(lesson)];
-		const chatId = session([
-			learner("画电路"), prose(lesson), buildAssistantCheckSteer("x", "ac_old_1", "fix"), prose(lesson),
-			buildAssistantCheckSteer("x", "ac_old_2", "fix"), ...redo,
-		]);
-		const { checker, state } = harness({ findings: [diagnosis, content] });
-		await checker.renderFailures(chatId, [failure]);
-		assert.equal(state.delivered.length, 0, "no third automatic wake");
-		const [check] = record(chatId).assistantChecks!;
-		assert.equal(check!.manual, "limit");
-		assert.equal(check!.repair, undefined);
-		assert.deepEqual(check!.findings, [diagnosis]);
-	});
-
-	it("the learner's next input resets the count: the following failure is repaired automatically again", async () => {
-		const turn = [prose(lesson)];
-		const chatId = session([
-			learner("画电路"), prose("x"), buildAssistantCheckSteer("x", "ac_old_1", "fix"), prose("x"),
-			buildAssistantCheckSteer("x", "ac_old_2", "fix"), prose("x"), learner("算了，换个画法"), ...turn,
-		]);
-		const { checker, state } = harness({ findings: [diagnosis] });
-		await checker.renderFailures(chatId, [failure]);
-		assert.equal(state.delivered.length, 1);
-		assert.equal(record(chatId).assistantChecks![0]!.manual, undefined);
-	});
-
-	it("notes still waiting to be delivered count toward the limit", async () => {
-		const other = "\\begin{document}\\draw (1,1);\\end{document}", third = "\\begin{document}\\draw (2,2);\\end{document}";
-		const turn = [prose(`${lesson}\n\n\`\`\`tikz\n${other}\n\`\`\`\n\n\`\`\`tikz\n${third}\n\`\`\``)];
-		const chatId = session([learner("画电路"), ...turn]);
-		const { checker, state } = harness({ findings: [] });
-		await checker.renderFailures(chatId, [failure]);
-		await checker.renderFailures(chatId, [{ ...failure, source: other }]);
-		await checker.renderFailures(chatId, [{ ...failure, source: third }]); // an open question holds both notes back
-		assert.equal(state.delivered.length, 2);
-		assert.deepEqual(record(chatId).assistantChecks!.map((check) => check.manual), [undefined, undefined, "limit"]);
+		assert.deepEqual(record(chatId).assistantChecks, [{ id: "ac_test_0", messageId: turn[0]!.id, at: "2026-12-04T10:00:00.000Z", findings: [{ ...content, severity: "warning" }] }]);
 	});
 
 	it("when automatic turns are not allowed for the connection, the findings stay on the card", async () => {
@@ -380,7 +363,7 @@ describe("what happens to the findings", () => {
 		assert.equal(state.delivered.length, 1);
 		assert.ok(state.delivered[0]!.content.includes("TeX compilation failed: Extra }, or forgotten $."));
 		assert.equal(state.delivered[0]!.content.includes("Likely cause"), false);
-		assert.deepEqual(record(chatId).assistantChecks![0]!.findings, [{ category: "render", summary: "The `tikz` block failed to render.", detail: failure.error }]);
+		assert.deepEqual(record(chatId).assistantChecks![0]!.findings, [undiagnosed]);
 		assert.equal(record(chatId).turns, undefined);
 		// With no model and no failure there is nothing to say.
 		const quiet = [prose("没有图的一轮")];
@@ -424,33 +407,105 @@ describe("what happens to the findings", () => {
 });
 
 describe("the card's life", () => {
-	it("a queued note cannot be dismissed; once it is in the transcript the card reads delivered and can be hidden", async () => {
+	it("a finding whose note is on its way cannot be dismissed; once the note is in the transcript it reads fixed and can be hidden", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
 		const { checker, state } = harness({ findings: [diagnosis] });
 		await checker.renderFailures(chatId, [failure]);
-		assert.equal(checker.dismiss(chatId, "ac_test_0"), "queued");
+		assert.equal(checker.dismiss(chatId, "ac_test_0", 0), "busy");
+		assert.equal(checker.list(chatId)![0]!.findings[0]!.status, "fixing");
 		chatStore.saveMessages(chatId, [...record(chatId).messages, state.delivered[0]!]); // the wake persisted it
-		assert.equal(checker.list(chatId)![0]!.repair, "delivered");
-		assert.equal(checker.dismiss(chatId, "ac_test_0"), "ok");
+		assert.equal(checker.list(chatId)![0]!.findings[0]!.status, "fixed");
+		assert.equal(checker.dismiss(chatId, "ac_test_0", 0), "ok");
 		assert.deepEqual(checker.list(chatId), []);
-		assert.equal(record(chatId).assistantChecks![0]!.dismissedAt, "2026-12-04T10:00:00.000Z", "kept, so its failure is not handled again");
+		assert.equal(record(chatId).assistantChecks![0]!.findings[0]!.dismissedAt, "2026-12-04T10:00:00.000Z", "kept, so its failure is not handled again");
 		await checker.renderFailures(chatId, [failure]);
 		assert.equal(state.delivered.length, 1);
-		assert.equal(checker.dismiss(chatId, "nope"), "not_found");
+		assert.equal(checker.dismiss(chatId, "nope", 0), "not_found");
+		assert.equal(checker.dismiss(chatId, "ac_test_0", 1), "not_found");
 		assert.equal(checker.list("chat_missing"), null);
 	});
 
-	it("Send to teacher is recorded once on the card", async () => {
+	it("Redo now on a warning sends the teacher a note; a second click while it is on its way is busy", async () => {
 		const turn = [prose("错的公式")];
 		const chatId = session([learner("go"), ...turn]);
-		const { checker } = harness({ findings: [content] });
+		const { checker, state } = harness({ findings: [content] });
 		await checker.turnSettled(chatId, idsOf(turn));
-		assert.equal(checker.markSent(chatId, "ac_test_0"), "ok");
-		assert.equal(checker.list(chatId)![0]!.sentAt, "2026-12-04T10:00:00.000Z");
-		assert.equal(checker.markSent(chatId, "nope"), "not_found");
+		assert.equal(state.delivered.length, 0);
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "ok");
+		assert.equal(state.delivered.length, 1);
+		const note = state.delivered[0]!;
+		assert.equal(note.id, assistantSteerId("ac_test_0", "r_1"));
+		assert.ok(note.content.startsWith(`${ASSISTANT_NOTE_INTRO}\n\n1. (content) 公式符号错了。`));
+		assert.equal(checker.list(chatId)![0]!.findings[0]!.status, "fixing");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "busy");
+		chatStore.saveMessages(chatId, [...record(chatId).messages, note]);
+		assert.equal(checker.list(chatId)![0]!.findings[0]!.status, "fixed");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 1, "now"), "not_found");
+		assert.equal(await checker.redo(chatId, "nope", 0, "now"), "not_found");
+		assert.equal(checker.dismiss(chatId, "ac_test_0", 0), "ok");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "not_found", "a dismissed finding is gone");
 	});
 
+	it("Redo next turn holds a tip's note for the learner's next turn; Redo now replaces it, and Dismiss withdraws it", async () => {
+		const tip: AssistantFinding = { category: "presentation", severity: "tip", summary: "可以配一张波形图。", detail: "画出 u_O 的波形。" };
+		const turn = [prose("讲解")];
+		const chatId = session([learner("go"), ...turn]);
+		const { checker, state } = harness({ findings: [tip, { ...tip, summary: "再举一个例子。" }] });
+		await checker.turnSettled(chatId, idsOf(turn));
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "next-turn"), "ok");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 1, "next-turn"), "ok");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 1, "next-turn"), "ok", "already waiting: nothing new");
+		assert.equal(record(chatId).assistantChecks![0]!.redos!.length, 2);
+		assert.equal(state.delivered.length, 0);
+		assert.deepEqual(checker.list(chatId)![0]!.findings.map((finding) => finding.status), ["next-turn", "next-turn"]);
+		checker.restoreRepairs(chatId, false); // an automatic turn does not carry them
+		assert.equal(state.delivered.length, 0);
+		checker.restoreRepairs(chatId, true);
+		assert.equal(state.delivered.length, 2);
+		assert.ok(state.delivered[0]!.content.startsWith(`${ASSISTANT_NOTE_NEXT_TURN_INTRO}\n\n1. (presentation) 可以配一张波形图。`));
+		// Redo now on the first replaces its waiting note.
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "ok");
+		assert.equal(state.delivered.length, 3);
+		assert.ok(state.delivered[2]!.content.startsWith(ASSISTANT_NOTE_INTRO));
+		// Dismissing the second withdraws its waiting note.
+		assert.equal(checker.dismiss(chatId, "ac_test_0", 1), "ok");
+		assert.deepEqual(record(chatId).assistantChecks![0]!.redos!.map((redo) => [redo.id, redo.via, redo.findings]), [["r_3", "now", [0]]]);
+	});
+
+	it("with automatic turns off, a learner's Redo now answers send: the client sends it as the learner's own message", async () => {
+		const turn = [prose("错的公式")];
+		const chatId = session([learner("go"), ...turn]);
+		const { checker, state } = harness({ findings: [content], automatic: false });
+		await checker.turnSettled(chatId, idsOf(turn));
+		assert.equal(record(chatId).assistantChecks![0]!.manual, undefined, "a warning is never redone automatically");
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "send");
+		assert.equal(state.delivered.length, 0);
+		assert.equal(record(chatId).assistantChecks![0]!.redos, undefined, "nothing is recorded as redone");
+		assert.equal(checker.list(chatId)![0]!.findings[0]!.status, "open");
+	});
+
+	it("with a question open, Redo now corrects the teacher's words in place; the note saying what changed rides the learner's next turn", async () => {
+		const question = { type: "toolCall", id: "q1", name: "explain", arguments: { question: "T2 等于多少？", correctAnswer: "(R_{w2}+R_3)C" } };
+		const turn = [assistant([{ type: "text", text: "所以 T2 = (R_{w1}+R_3)C。" }, question])];
+		const chatId = session([learner("推导周期"), ...turn]);
+		const { checker, state } = harness({ findings: [content], correction: () => ({ edits: [{ messageId: turn[0]!.id, find: "R_{w1}", replace: "R_{w2}" }] }) });
+		await checker.turnSettled(chatId, idsOf(turn));
+		assert.equal(await checker.redo(chatId, "ac_test_0", 0, "now"), "ok");
+		for (let i = 0; i < 50 && checker.list(chatId)![0]!.findings[0]!.status === "fixing"; i++) await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(state.corrections.length, 1);
+		assert.equal(state.corrections[0]!.background, false, "a learner's click");
+		assert.ok(state.corrections[0]!.run.prompt.includes("公式符号错了。"));
+		const view = checker.list(chatId)![0]!.findings[0]!;
+		assert.equal(view.status, "corrected");
+		assert.deepEqual(view.edits, [{ messageId: turn[0]!.id, original: "R_{w1}", replacement: "R_{w2}" }]);
+		const corrected = record(chatId).messages.find((message) => message.id === turn[0]!.id) as LhMessage & { content: Array<{ type: string; text?: string }> };
+		assert.equal(corrected.content[0]!.text, "所以 T2 = (R_{w2}+R_3)C。");
+		assert.equal(state.delivered.length, 0, "the question stays open: nothing wakes the teacher");
+		checker.restoreRepairs(chatId, true);
+		assert.equal(state.delivered.length, 1);
+		assert.ok(state.delivered[0]!.content.startsWith("Teaching assistant correction:"));
+	});
 	it("a note that never reached the transcript is queued again before the next turn; a delivered one is not", async () => {
 		const turn = [prose(lesson)];
 		const chatId = session([learner("画电路"), ...turn]);
@@ -459,12 +514,12 @@ describe("the card's life", () => {
 		const note = first.state.delivered[0]!;
 		// A restart: a fresh checker, the queue gone, the check record still there.
 		const second = harness();
-		second.checker.restoreRepairs(chatId);
+		second.checker.restoreRepairs(chatId, false);
 		assert.equal(second.state.delivered.length, 1);
 		assert.equal(second.state.delivered[0]!.id, note.id);
 		assert.equal(second.state.delivered[0]!.content, note.content);
 		chatStore.saveMessages(chatId, [...record(chatId).messages, note]);
-		second.checker.restoreRepairs(chatId);
+		second.checker.restoreRepairs(chatId, false);
 		assert.equal(second.state.delivered.length, 1);
 	});
 });
@@ -508,5 +563,22 @@ describe("the learner's comment on a figure (Fix)", () => {
 		assert.equal(await checker.comment(chatId, input(turn[0]!.id)), "send");
 		assert.equal(state.delivered.length, 0);
 		assert.equal(assistantSendText([{ category: "comment", summary: "标签重叠了", detail: location }]), `标签重叠了\n\n(${location})`);
+	});
+
+	it("with a question open, the figure is changed in place as the learner asked, and the teacher's reason shows when it changed nothing", async () => {
+		const question = { type: "toolCall", id: "q1", name: "explain", arguments: { question: "看图，u_O 的幅值是多少？", correctAnswer: "U_Z" } };
+		const turn = [assistant([{ type: "text", text: lesson }, question])];
+		const chatId = session([learner("画电路"), ...turn]);
+		const { checker, state } = harness({ correction: () => ({ edits: [], reason: "标签没有重叠。" }) });
+		assert.equal(await checker.comment(chatId, input(turn[0]!.id)), "ok");
+		for (let i = 0; i < 50 && checker.list(chatId)![0]!.findings[0]!.status === "fixing"; i++) await new Promise((resolve) => setImmediate(resolve));
+		assert.equal(state.corrections.length, 1);
+		assert.equal(state.corrections[0]!.background, false, "the learner's own request");
+		assert.ok(state.corrections[0]!.run.prompt.includes(LEARNER_COMMENT_CORRECTION_HEADER));
+		assert.ok(state.corrections[0]!.run.prompt.includes("标签 mid 和 D1/D2 重叠了"));
+		const [view] = checker.list(chatId)!;
+		assert.equal(view!.origin, "learner");
+		assert.deepEqual([view!.findings[0]!.status, view!.findings[0]!.reason], ["unchanged", "标签没有重叠。"]);
+		assert.equal(state.delivered.length, 0);
 	});
 });

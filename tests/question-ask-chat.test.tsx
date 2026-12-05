@@ -3,10 +3,11 @@ import React, { act } from "react";
 import assert from "node:assert/strict";
 import { afterEach, it } from "node:test";
 import { Chat } from "../components/chat.tsx";
+import { ASK_WAIT_FOR_SIDE_ANSWER } from "../components/ask-teacher-popover.tsx";
 import { KeyboardShortcuts } from "../components/keyboard-shortcuts.tsx";
 import { useInteractionLayers, type InteractionLayersController } from "../components/interaction-layers.tsx";
 import type { LhMessage } from "../src/core/native-messages.ts";
-import { collectCitations, type QuestionAssistEntry } from "../src/core/index.ts";
+import { collectCitations, sideSegmentId, type QuestionAssistEntry } from "../src/core/index.ts";
 import { mountPluginChrome } from "./helpers/plugin-chrome.tsx";
 import { installSelectionStub, type StubSelectionSpec } from "./helpers/selection-stub.ts";
 
@@ -497,8 +498,13 @@ it("Mod+J with nothing open focuses the composer and never opens the side helper
 	assert.equal(q(f, "[data-testid='side-thread-popover']"), null);
 });
 
-it("selection Ask with a question open pauses it with the quote; a refused pause gives the box back its own words", async () => {
-	const f = await mount(teaching(), { respond: (url) => url === "/api/chat" ? new Response("Refused.", { status: 400 }) : undefined });
+/** A side answer that streams nothing yet and never ends: the side chat stays answering. */
+const answering = (url: string, body: unknown) => url === "/api/chats/one/side-chats" && body
+	? new Response(new ReadableStream({ start() {} }), { headers: { "content-type": "application/x-ndjson" } }) : undefined;
+
+it("selection Ask opens the passage's side chat with the quote and asks there; the open question and the main conversation are untouched", async () => {
+	const messages = teaching();
+	const f = await mount(messages, { respond: answering });
 	await type(box(f)!, "my box draft");
 	await f.select(selectWord(textNode(prose(), "Lesson prose"), "current"));
 	assert.ok(toolbarButton(f, "Cite") && toolbarButton(f, "Ask"), "the prose toolbar: Cite and Ask");
@@ -507,47 +513,40 @@ it("selection Ask with a question open pauses it with the quote; a refused pause
 	assert.ok(area, "Ask opens the small popover");
 	await typeArea(area, "why this way?");
 	await key(f, area, "Enter");
-	await settle();
-	const input = bodyOf(f, "/api/chat")!.input as Record<string, unknown>;
-	assert.equal(input.type, "question-aside");
-	assert.equal(input.toolCallId, "q1");
-	const [cited] = collectCitations(String(input.text));
+	await settle(); await settle();
+	const asked = bodyOf(f, "/api/chats/one/side-chats")!;
+	assert.ok(asked, "the question goes to the side chats");
+	assert.equal(asked.text, "why this way?");
+	assert.deepEqual(asked.quotes, ["current"]);
+	const [cited] = collectCitations(String((asked.quoteCitations as string[])[0]));
 	assert.equal(cited?.citation.text, "current");
 	assert.equal(cited?.citation.messageId, "lesson");
-	assert.ok(String(input.text).endsWith(" why this way?"));
-	assert.equal(box(f)!.textContent, "my box draft", "the box's own words, not the popover's");
-	assert.ok(q(f, "[data-testid='ask-teacher-popover']"), "a refused send keeps the popover open");
+	assert.equal((asked.anchor as { messageId?: string }).messageId, sideSegmentId(messages, "lesson"), "the side chat of the passage's segment");
+	assert.equal(f.posts.filter((post) => post.url === "/api/chat").length, 0, "the main conversation never sees it");
+	assert.equal(q(f, "[data-testid='ask-teacher-popover']"), null, "the side chat owns it from here: the popover closes");
+	assert.ok(q(f, "[data-testid='side-thread-popover']"), "the side chat opens");
+	assert.equal(box(f)!.textContent, "my box draft", "the question's box keeps its own words");
 });
 
-it("selection Ask with nothing open sends a normal message with the quote", async () => {
-	const f = await mount(lessonOnly(), { respond: (url) => withKeys(url) ?? (url === "/api/chat" ? new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } }) : undefined) });
+it("selection Ask waits while the same passage's side chat is still answering, and says why", async () => {
+	const f = await mount(lessonOnly(), { respond: (url, body) => withKeys(url) ?? answering(url, body) });
 	await settle();
+	await f.select(selectWord(textNode(prose(), "Lesson prose"), "current"));
+	await click(toolbarButton(f, "Ask")!);
+	assert.equal(q(f, "[data-testid='comment-editor-blocked']"), null, "nothing answering yet: no reason shown");
+	await typeArea(q<HTMLTextAreaElement>(f, "[data-testid='ask-teacher-popover'] textarea")!, "why?");
+	await key(f, q<HTMLTextAreaElement>(f, "[data-testid='ask-teacher-popover'] textarea")!, "Enter");
+	await settle(); await settle();
+	assert.equal(f.posts.filter((post) => post.url === "/api/chats/one/side-chats").length, 1);
 	await f.select(selectWord(textNode(prose(), "Lesson prose"), "current"));
 	await click(toolbarButton(f, "Ask")!);
 	const area = q<HTMLTextAreaElement>(f, "[data-testid='ask-teacher-popover'] textarea")!;
-	await typeArea(area, "why?");
-	await key(f, area, "Enter");
-	await settle(); await settle();
-	const input = bodyOf(f, "/api/chat")!.input as Record<string, unknown>;
-	assert.equal(input.type, "text");
-	assert.equal(collectCitations(String(input.text))[0]?.citation.text, "current");
-	assert.ok(String(input.text).endsWith(" why?"));
-	assert.equal(q(f, "[data-testid='ask-teacher-popover']"), null, "accepted: the popover closes");
-});
-
-it("selection Ask names why it can't send: an intake question owns the dock; compaction holds a plain message", async () => {
-	const intake = await mount([assistant("lesson", [{ type: "text", text: "Lesson prose about current." }, { type: "toolCall", id: "a1", name: "ask_user_question", arguments: { question: "What do you study?", options: [{ label: "Physics", value: "p" }, { label: "Maths", value: "m" }] } }])], { kind: "intake" });
-	await intake.select(selectWord(textNode(prose(), "Lesson prose"), "current"));
-	const blocked = toolbarButton(intake, "Answer the open question first");
-	assert.ok(blocked?.disabled, "Ask is shown disabled with the reason");
-	await intake.close(); open = undefined;
-	const f = await mount(lessonOnly(), { compacting: true, respond: withKeys });
-	await settle();
-	await f.select(selectWord(textNode(prose(), "Lesson prose"), "current"));
-	await click(toolbarButton(f, "Ask")!);
-	await typeArea(q<HTMLTextAreaElement>(f, "[data-testid='ask-teacher-popover'] textarea")!, "why?");
-	assert.equal(q(f, "[data-testid='comment-editor-blocked']")?.textContent, "compacting session…");
+	await typeArea(area, "and this?");
+	assert.equal(q(f, "[data-testid='comment-editor-blocked']")?.textContent, ASK_WAIT_FOR_SIDE_ANSWER);
 	assert.ok(q(f, "[data-testid='comment-editor-save']")!.hasAttribute("disabled"));
+	await key(f, area, "Enter");
+	await settle();
+	assert.equal(f.posts.filter((post) => post.url === "/api/chats/one/side-chats").length, 1, "nothing more is sent");
 });
 
 it("a malformed sibling in the batch: Ask teacher waits for the broken question to be retried or discarded", async () => {

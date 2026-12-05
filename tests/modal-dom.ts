@@ -8,10 +8,11 @@ export function installModalDom(dom: ReturnType<typeof parseHTML>) {
 	Object.defineProperty(dom.document, "activeElement", { configurable: true, get: () => active });
 	const prototype = dom.window.HTMLElement.prototype;
 	const originalFocus = prototype.focus, originalSetAttribute = prototype.setAttribute;
-	const legacyEvents = ["attachEvent", "detachEvent"].map(key => [key, Object.getOwnPropertyDescriptor(prototype, key)] as const);
+	const legacyEvents = ["attachEvent", "detachEvent", "scrollTo"].map(key => [key, Object.getOwnPropertyDescriptor(prototype, key)] as const);
 	// React is imported before this synthetic DOM exists, so its legacy
-	// input-event fallback is active in these Node tests only.
-	Object.assign(prototype, { attachEvent() {}, detachEvent() {} });
+	// input-event fallback is active in these Node tests only. scrollTo:
+	// the Settings dialog opens each page at its top.
+	Object.assign(prototype, { attachEvent() {}, detachEvent() {}, scrollTo() {} });
 	prototype.focus = function () {
 		// Native focus refuses inert/hidden/disabled targets. In particular,
 		// a covered parent's still-cleaning-up focus listener cannot steal

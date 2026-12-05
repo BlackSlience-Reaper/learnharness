@@ -1,7 +1,7 @@
 /**
  * The teaching assistant's routes and production seam:
  * POST /api/chats/:id/render-failures (body validation, unknown session),
- * GET/POST /api/chats/:id/assistant-checks (list, dismiss, sent), which turns
+ * GET/POST /api/chats/:id/assistant-checks (list, dismiss, redo), which turns
  * are due a check, and the role's engine (the cheap slot, or its own
  * override). Isolated LH_DATA_DIR.
  */
@@ -64,36 +64,45 @@ describe("POST /api/chats/:id/render-failures", () => {
 });
 
 describe("/api/chats/:id/assistant-checks", () => {
-	it("lists a session's cards without the note's text, and hides dismissed ones", async () => {
+	it("lists each card's findings with their severity and status, never the note's text, and hides dismissed ones", async () => {
 		assert.equal((await getChecks("chat_missing")).status, 404);
 		const chatId = session();
 		assert.deepEqual(await (await getChecks(chatId)).json(), { checks: [] });
 		const finding = { category: "content" as const, summary: "符号错了。", detail: "应为负号。" };
-		const display = { category: "render" as const, summary: "图没有显示。", detail: "加花括号。" };
+		const display = { category: "render" as const, severity: "error" as const, summary: "图没有显示。", detail: "加花括号。" };
 		stores.chatStore.updateAssistantChecks(chatId, () => [
 			{ id: "ac_1", messageId: "a1", at: "2026-12-04T10:00:00.000Z", findings: [finding] },
-			{ id: "ac_2", messageId: "a1", at: "2026-12-04T10:01:00.000Z", findings: [display], failureKeys: ["k"], repair: { steerId: "steer_ac_2", content: "SECRET NOTE TEXT" } },
+			{ id: "ac_2", messageId: "a1", at: "2026-12-04T10:01:00.000Z", findings: [display], failureKeys: ["k"],
+				redos: [{ id: "r_1", findings: [0], at: "2026-12-04T10:01:00.000Z", via: "now", steerId: "steer_ac_2_r_1", content: "SECRET NOTE TEXT" }] },
 		]);
 		const listed = await (await getChecks(chatId)).json();
 		assert.deepEqual(listed, { checks: [
-			{ id: "ac_1", messageId: "a1", at: "2026-12-04T10:00:00.000Z", findings: [finding] },
-			{ id: "ac_2", messageId: "a1", at: "2026-12-04T10:01:00.000Z", findings: [display], repair: "queued" },
+			{ id: "ac_1", messageId: "a1", at: "2026-12-04T10:00:00.000Z", findings: [{ index: 0, ...finding, severity: "warning", status: "open" }] },
+			{ id: "ac_2", messageId: "a1", at: "2026-12-04T10:01:00.000Z", findings: [{ index: 0, ...display, status: "fixing" }] },
 		] });
+		assert.equal(JSON.stringify(listed).includes("SECRET NOTE TEXT"), false);
 
-		assert.equal((await postCheck(chatId, { op: "sent", id: "ac_1" })).status, 200);
-		assert.equal(typeof (await (await getChecks(chatId)).json()).checks[0].sentAt, "string");
-		assert.equal((await postCheck(chatId, { op: "dismiss", id: "ac_1" })).status, 200);
-		const queued = await postCheck(chatId, { op: "dismiss", id: "ac_2" });
-		assert.equal(queued.status, 409);
-		assert.equal((await queued.json()).code, "repair-queued");
+		const later = await postCheck(chatId, { op: "redo-next-turn", id: "ac_1", finding: 0 });
+		assert.equal(later.status, 200);
+		assert.deepEqual(await later.json(), { ok: true });
+		assert.equal((await (await getChecks(chatId)).json()).checks[0].findings[0].status, "next-turn");
+		assert.equal((await postCheck(chatId, { op: "dismiss", id: "ac_1", finding: 0 })).status, 200);
+		const busy = await postCheck(chatId, { op: "dismiss", id: "ac_2", finding: 0 });
+		assert.equal(busy.status, 409);
+		assert.equal((await busy.json()).code, "busy");
 		assert.deepEqual((await (await getChecks(chatId)).json()).checks.map((check: { id: string }) => check.id), ["ac_2"]);
 	});
 
-	it("refuses a malformed operation and an unknown check", async () => {
+	it("refuses a malformed operation, and an unknown check or finding", async () => {
 		const chatId = session();
-		for (const body of [null, {}, { op: "delete", id: "ac_1" }, { op: "dismiss" }, { op: "sent", id: "" }]) assert.equal((await postCheck(chatId, body)).status, 400);
-		assert.equal((await postCheck(chatId, { op: "dismiss", id: "ac_none" })).status, 404);
-		assert.equal((await postCheck("chat_missing", { op: "sent", id: "ac_1" })).status, 404);
+		stores.chatStore.updateAssistantChecks(chatId, () => [{ id: "ac_1", messageId: "a1", at: "2026-12-04T10:00:00.000Z", findings: [{ category: "content", summary: "s", detail: "d" }] }]);
+		for (const body of [
+			null, {}, { op: "delete", id: "ac_1", finding: 0 }, { op: "sent", id: "ac_1", finding: 0 }, { op: "dismiss", finding: 0 }, { op: "dismiss", id: "", finding: 0 },
+			{ op: "dismiss", id: "ac_1" }, { op: "dismiss", id: "ac_1", finding: -1 }, { op: "redo-now", id: "ac_1", finding: 0.5 }, { op: "redo-now", id: "ac_1", finding: "0" },
+		]) assert.equal((await postCheck(chatId, body)).status, 400, JSON.stringify(body));
+		assert.equal((await postCheck(chatId, { op: "dismiss", id: "ac_none", finding: 0 })).status, 404);
+		assert.equal((await postCheck(chatId, { op: "dismiss", id: "ac_1", finding: 1 })).status, 404);
+		assert.equal((await postCheck("chat_missing", { op: "dismiss", id: "ac_1", finding: 0 })).status, 404);
 	});
 });
 

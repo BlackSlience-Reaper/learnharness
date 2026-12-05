@@ -57,6 +57,7 @@ export interface ServerEvents {
     };
     "sources-changed": Record<string, never>;
     "subscriptions-changed": Record<string, never>;
+    "subscription-usage-changed": Record<string, never>;
     "record-changed": {
         chatId: string;
     };
@@ -102,6 +103,7 @@ export interface ServerEvents {
 - ["chat-title-changed".title](#serverevents-chat-title-changedtitle)
 - ["sources-changed"](#serverevents-sources-changed)
 - ["subscriptions-changed"](#serverevents-subscriptions-changed)
+- ["subscription-usage-changed"](#serverevents-subscription-usage-changed)
 - ["record-changed"](#serverevents-record-changed)
 - ["record-changed".chatId](#serverevents-record-changedchatid)
 - ["compaction-changed"](#serverevents-compaction-changed)
@@ -229,6 +231,14 @@ Web subscription state changed. No account or credential data on the bus.
 
 ```ts
 "subscriptions-changed": Record<string, never>;
+```
+
+### ServerEvents "subscription-usage-changed"
+
+A ChatGPT/Grok response saved a new plan-usage reading (Settings meters only).
+
+```ts
+"subscription-usage-changed": Record<string, never>;
 ```
 
 ### ServerEvents "record-changed"

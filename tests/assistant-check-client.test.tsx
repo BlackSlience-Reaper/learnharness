@@ -1,8 +1,9 @@
 /**
  * The teaching assistant in the browser: the render-failure reporter
  * (components/render-failure-report.tsx: one report per block, batched) and
- * the card (components/artifacts/assistant-check-card.tsx: what each state
- * says and which buttons it offers). Static render, no DOM.
+ * the card (components/artifacts/assistant-check-card.tsx: what each
+ * finding's status says and which buttons its severity offers). Static
+ * render, no DOM.
  */
 import React from "react";
 (globalThis as Record<string, unknown>).React = React;
@@ -11,18 +12,19 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { parseHTML } from "linkedom";
-import { AssistantCheckCard, sendableFindings } from "../components/artifacts/assistant-check-card.tsx";
+import { AssistantCheckCard } from "../components/artifacts/assistant-check-card.tsx";
 import { createRenderFailureReporter } from "../components/render-failure-report.tsx";
-import type { AssistantCheckView, RenderFailure } from "../src/core/index.ts";
+import { assistantCheckView, type AssistantCheckView, type RenderFailure } from "../src/core/index.ts";
+import type { AssistantCheck, AssistantFinding, AssistantRedo } from "../src/core/contracts/chat.ts";
+import type { LhMessage } from "../src/core/native-messages.ts";
 
 const tikz: RenderFailure = { kind: "code-block", language: "tikz", source: "\\draw (0,0);", error: "TeX compilation failed." };
 const display = { category: "render" as const, summary: "电路图没有显示。", detail: "给标签加花括号。" };
 const mistake = { category: "content" as const, summary: "公式符号错了。", detail: "应为负号。" };
-const check = (extra: Partial<AssistantCheckView>): AssistantCheckView => ({ id: "ac_1", messageId: "a1", at: "2026-12-04T10:00:00.000Z", findings: [display], ...extra });
 
-function card(view: AssistantCheckView, opts: { questionOpen?: boolean; blocked?: string | null } = {}) {
+function card(view: AssistantCheckView) {
 	const html = renderToStaticMarkup(
-		<AssistantCheckCard check={view} questionOpen={opts.questionOpen ?? false} blocked={opts.blocked ?? null} onRedoNow={() => undefined} onSend={() => undefined} onDismiss={() => undefined} />,
+		<AssistantCheckCard check={view} onRedo={async () => undefined} onDismiss={async () => undefined} />,
 	);
 	const { document } = parseHTML(`<main>${html}</main>`);
 	const text = (testid: string) => document.querySelector(`[data-testid="${testid}"]`)?.textContent ?? null;
@@ -78,59 +80,80 @@ describe("the render-failure reporter", () => {
 });
 
 describe("the teaching assistant's card", () => {
-	it("a queued repair says the teacher will redo it, and cannot be dismissed", () => {
-		const view = card(check({ repair: "queued" }));
-		assert.equal(view.text("assistant-check-status"), "The teacher will redo this.");
-		assert.equal(view.has("assistant-check-redo"), false, "nothing holds the teacher back: no button needed");
-		assert.equal(view.has("assistant-check-dismiss"), false);
-		assert.equal(view.has("assistant-check-send"), false, "the teacher is told automatically");
+	const at = "2026-12-04T10:00:00.000Z";
+	const record = (findings: AssistantFinding[], extra: Partial<AssistantCheck> = {}): AssistantCheck => ({ id: "ac_1", messageId: "a1", at, findings, ...extra });
+	const error: AssistantFinding = { ...display, severity: "error" };
+	const warning: AssistantFinding = { ...mistake, severity: "warning" };
+	const tip: AssistantFinding = { category: "presentation", severity: "tip", summary: "可以配一张图。", detail: "这里画出波形更直观。" };
+	const note = { id: "steer_ac_1_r_1", role: "custom", customType: "assistant-check", content: "fix", display: false, details: {}, timestamp: 1 } as never as LhMessage;
+	const redo = (findings: number[], extra: Partial<AssistantRedo> = {}): AssistantRedo => ({ id: "r_1", findings, at, via: "now", steerId: "steer_ac_1_r_1", content: "fix", ...extra });
+	const viewOf = (check: AssistantCheck, messages: LhMessage[] = []) => assistantCheckView(check, messages)!;
+	const rows = (view: ReturnType<typeof card>) => [...view.document.querySelectorAll("[data-testid='assistant-check-finding']")];
+
+	it("an error being redone reads Fixing… and offers nothing to click", () => {
+		const view = card(viewOf(record([error], { redos: [redo([0])] })));
+		assert.equal(rows(view)[0]!.getAttribute("data-severity"), "error");
+		assert.equal(rows(view)[0]!.getAttribute("data-status"), "fixing");
+		assert.equal(view.text("assistant-check-status"), "Fixing…");
+		for (const button of ["assistant-check-redo", "assistant-check-redo-next", "assistant-check-dismiss"]) assert.equal(view.has(button), false, button);
 		assert.ok(view.document.querySelector("main")!.textContent!.includes("电路图没有显示。"));
 	});
 
-	it("while a question is open the queued repair waits for it, and Redo now offers to pause the question", () => {
-		const view = card(check({ repair: "queued" }), { questionOpen: true });
-		assert.equal(view.text("assistant-check-status"), "The teacher will redo this once the open question is answered or skipped.");
-		assert.equal(view.text("assistant-check-redo"), "Redo now");
-		assert.equal(view.document.querySelector("[data-testid='assistant-check-redo']")!.hasAttribute("disabled"), false);
-	});
-
-	it("a delivered repair reads as done and can be dismissed", () => {
-		const view = card(check({ repair: "delivered" }), { questionOpen: true });
+	it("once the note is in the transcript the row reads done and can be dismissed", () => {
+		const view = card(viewOf(record([error], { redos: [redo([0])] }), [note]));
 		assert.equal(view.text("assistant-check-status"), "The teacher was asked to redo this.");
 		assert.equal(view.has("assistant-check-redo"), false);
 		assert.equal(view.text("assistant-check-dismiss"), "Dismiss");
 	});
 
-	it("past the repair limit, or with automatic turns off, the display findings are the learner's to send", () => {
-		const limit = card(check({ manual: "limit" }));
-		assert.equal(limit.text("assistant-check-status"), "Still not displaying after 2 automatic attempts.");
-		assert.equal(limit.text("assistant-check-send"), "Send to teacher");
-		assert.equal(card(check({ manual: "background-off" })).text("assistant-check-status"), "Automatic fixes are off for this connection.");
-		assert.deepEqual(sendableFindings(check({ manual: "limit", findings: [display, mistake] })), [display, mistake]);
+	it("a warning waits for the learner: Redo now or Dismiss; a tip may also ride the teacher's next turn", () => {
+		const warned = card(viewOf(record([warning])));
+		assert.equal(warned.has("assistant-check-status"), false, "nothing done yet: no status line");
+		assert.equal(warned.text("assistant-check-redo"), "Redo now");
+		assert.equal(warned.has("assistant-check-redo-next"), false);
+		assert.equal(warned.text("assistant-check-dismiss"), "Dismiss");
+		const tipped = card(viewOf(record([tip])));
+		assert.equal(tipped.text("assistant-check-redo"), "Redo now");
+		assert.equal(tipped.text("assistant-check-redo-next"), "Redo next turn");
+		// Waiting for the next turn, the tip can still be redone now.
+		const waiting = card(viewOf(record([tip], { redos: [redo([0], { via: "next-turn" })] })));
+		assert.equal(waiting.text("assistant-check-status"), "Will be fixed in the teacher's next turn.");
+		assert.equal(waiting.text("assistant-check-redo"), "Redo now");
+		assert.equal(waiting.has("assistant-check-redo-next"), false);
 	});
 
-	it("a content finding is shown as a possible mistake with Send to teacher; only content is sent while a repair is automatic", () => {
-		const view = card(check({ findings: [mistake] }));
-		assert.equal(view.has("assistant-check-display"), false);
-		assert.ok(view.text("assistant-check-content")!.includes("Possible mistake"));
-		assert.ok(view.text("assistant-check-content")!.includes("公式符号错了。"));
-		assert.equal(view.text("assistant-check-send"), "Send to teacher");
-		assert.equal(view.text("assistant-check-dismiss"), "Dismiss");
-		assert.deepEqual(sendableFindings(check({ repair: "queued", findings: [display, mistake] })), [mistake]);
+	it("rows are most severe first; a dismissed finding is left out, and a card with nothing left is not shown", () => {
+		assert.deepEqual(rows(card(viewOf(record([tip, warning, error])))).map((row) => row.getAttribute("data-severity")), ["error", "warning", "tip"]);
+		const view = viewOf(record([tip, { ...warning, dismissedAt: at }, error]));
+		assert.deepEqual(view.findings.map((finding) => [finding.index, finding.severity]), [[2, "error"], [0, "tip"]], "a row keeps its index in the check");
+		assert.equal(assistantCheckView(record([{ ...warning, dismissedAt: at }]), []), null);
+		assert.equal(assistantCheckView(record([warning], { dismissedAt: at }), []), null, "an old check dismissed whole");
 	});
 
-	it("once sent, the button gives way to a note", () => {
-		const view = card(check({ findings: [mistake], sentAt: "2026-12-04T10:05:00.000Z" }));
-		assert.equal(view.has("assistant-check-send"), false);
-		assert.equal(view.text("assistant-check-sent"), "Sent to teacher");
+	it("errors not redone automatically say why under the card", () => {
+		assert.equal(card(viewOf(record([error], { manual: "background-off" }))).text("assistant-check-manual"), "Automatic fixes are off for this connection.");
+		assert.equal(card(viewOf(record([error], { manual: "limit" }))).text("assistant-check-manual"), "Still not displaying after 2 automatic attempts.", "an old check stopped by the limit");
+		assert.equal(card(viewOf(record([warning], { manual: "background-off" }))).has("assistant-check-manual"), false, "only errors are redone automatically");
 	});
 
-	it("when nothing can be sent right now the buttons are disabled and the reason is written out", () => {
-		const view = card(check({ findings: [mistake] }), { blocked: "Finish the current problem first." });
-		assert.equal(view.document.querySelector("[data-testid='assistant-check-send']")!.hasAttribute("disabled"), true);
-		assert.equal(view.text("assistant-check-blocked"), "Finish the current problem first.");
-		const redo = card(check({ repair: "queued" }), { questionOpen: true, blocked: "wait for the teacher…" });
-		assert.equal(redo.document.querySelector("[data-testid='assistant-check-redo']")!.hasAttribute("disabled"), true);
-		assert.equal(card(check({ repair: "delivered" }), { blocked: "compacting session…" }).has("assistant-check-blocked"), false, "nothing to send: no reason to show");
+	it("a correction made in place reads corrected with the original on request; one that changed nothing keeps Redo and gives the teacher's reason", () => {
+		const edits = [{ messageId: "a1", original: "旧", replacement: "新" }];
+		const corrected = card(viewOf(record([warning], { redos: [redo([0], { via: "correction", correction: { state: "done", edits } })] })));
+		assert.equal(corrected.text("assistant-check-status"), "Corrected in place.Show original");
+		assert.equal(corrected.has("assistant-check-redo"), false);
+		const unchanged = card(viewOf(record([warning], { redos: [redo([0], { via: "correction", correction: { state: "unchanged", reason: "公式本来就对。" } })] })));
+		assert.equal(unchanged.text("assistant-check-reason"), "公式本来就对。");
+		assert.ok(unchanged.text("assistant-check-status")!.startsWith("The teacher checked and changed nothing."));
+		assert.equal(unchanged.text("assistant-check-redo"), "Redo now");
+		const running = card(viewOf(record([warning], { redos: [redo([0], { via: "correction", correction: { state: "running" } })] })));
+		assert.equal(running.text("assistant-check-status"), "Fixing…");
+		assert.equal(running.has("assistant-check-dismiss"), false);
+	});
+
+	it("the learner's own comment on a figure is labelled as theirs", () => {
+		const comment: AssistantFinding = { category: "comment", severity: "error", summary: "把电阻画成竖的。", detail: "图的左上角" };
+		const view = card(viewOf(record([comment], { origin: "learner", redos: [redo([0])] })));
+		assert.ok(rows(view)[0]!.textContent!.startsWith("Your commentFigure"));
+		assert.equal(view.text("assistant-check-status"), "Fixing…");
 	});
 });

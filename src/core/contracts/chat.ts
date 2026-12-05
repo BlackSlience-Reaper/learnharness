@@ -338,8 +338,8 @@ export interface AssistantFinding {
 	 * render, so the learner saw an error and the raw source.
 	 * `presentation`: something shows broken although nothing reported an error.
 	 * `content`: the teaching itself is wrong.
-	 * `comment`: the learner clicked a figure and asked for a change
-	 * (owner, 2026-12-05); `summary` is their words, `detail` the place. */
+	 * `comment`: the learner clicked a figure and asked for a change;
+	 * `summary` is their words, `detail` the place. */
 	category: "render" | "presentation" | "content" | "comment";
 	/** Picked by the assistant; a recorded render failure it gave no
 	 * diagnosis for is an `error`. Absent on checks saved before severities. */
