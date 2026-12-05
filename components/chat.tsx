@@ -2514,6 +2514,8 @@ ${draft}` : item.text);
 												malformed={(part) => !busy && malformedQuestions.some(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId)}
 												stepCarries={(pi) => sideEntries.get(m.id)?.has(pi) === true ||
 													(mi > 0 && phases[mi] === "teach" && phases[mi - 1] !== "teach" && teachStepIndex(m.parts) === pi)}
+												sideOnly={(pi) => sideEntries.get(m.id)?.has(pi) === true &&
+													!(mi > 0 && phases[mi] === "teach" && phases[mi - 1] !== "teach" && teachStepIndex(m.parts) === pi)}
 												rows={m.parts.map((part, pi) => {
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;

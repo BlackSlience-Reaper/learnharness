@@ -47,22 +47,25 @@ export function planExists(messages: readonly PopupMessage[]): boolean {
 	return !!tree && tree.nodes.length > 0;
 }
 
-const MARGIN_HIDDEN_KEY = "lh:plan-margin-hidden";
+/** "1" once the learner brings the marginalia out; hidden otherwise
+ *  (owner, 2026-12-05: closed by default). */
+const MARGIN_SHOWN_KEY = "lh:plan-margin-shown";
 const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 /** The learner's choice to tuck the marginalia away to the right (owner,
  *  2026-12-04). Per device and across sessions, like the sidebar: a plan
  *  hidden for one question stays hidden for the next. The top-bar chip
- *  still opens the full plan. */
+ *  still opens the full plan. Hidden until the learner shows it (owner,
+ *  2026-12-05: closed by default). */
 export function usePlanMarginHidden(): [boolean, (hidden: boolean) => void] {
-	const [hidden, setHidden] = useState(false);
-	// Before the first paint: a hidden plan must not flash in and slide away.
+	const [hidden, setHidden] = useState(true);
+	// Before the first paint: a plan the learner keeps shown must not slide in late.
 	useIsoLayoutEffect(() => {
-		try { setHidden(window.localStorage.getItem(MARGIN_HIDDEN_KEY) === "1"); } catch { /* storage denied */ }
+		try { setHidden(window.localStorage.getItem(MARGIN_SHOWN_KEY) !== "1"); } catch { /* storage denied */ }
 	}, []);
 	const store = useCallback((next: boolean) => {
 		setHidden(next);
-		try { window.localStorage.setItem(MARGIN_HIDDEN_KEY, next ? "1" : "0"); } catch { /* storage denied */ }
+		try { window.localStorage.setItem(MARGIN_SHOWN_KEY, next ? "0" : "1"); } catch { /* storage denied */ }
 	}, []);
 	return [hidden, store];
 }

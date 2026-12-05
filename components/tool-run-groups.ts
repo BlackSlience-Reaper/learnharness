@@ -10,7 +10,7 @@
  * Pure: chat.tsx renders the rows, tool-run-group.tsx draws the group.
  */
 
-import { QUESTION_TOOLS, toolActivityLabel } from "@/src/core";
+import { QUESTION_TOOLS } from "@/src/core";
 import { hasToolRowWords, toolRowWords } from "@/components/tool-row-words";
 import { thinkingPreview } from "@/components/thinking-preview";
 import type { LhViewPart } from "@/src/core";
@@ -24,8 +24,9 @@ export const QUIET_TOOLS: ReadonlySet<string> = new Set([
 const DISPATCH_LABELS: Readonly<Record<string, string>> = { research: "research", pdf: "PDF reader" };
 
 /** Member roles fold into a group; glue rides inside one (an empty text
- *  part, a plain step boundary, a question waiting in the dock); break ends it. */
-export type RunRole = "tool" | "thinking" | "retry" | "plan" | "assessment" | "question" | "dispatch" | "check" | "glue" | "break";
+ *  part, a plain step boundary); break ends it. "asking": a question being
+ *  written or waiting in the dock (owner, 2026-12-05: it stays in the group). */
+export type RunRole = "tool" | "thinking" | "retry" | "plan" | "assessment" | "question" | "asking" | "dispatch" | "check" | "glue" | "break";
 
 /** The bit of a teaching-assistant check the grouping reads. */
 export interface RunCheck {
@@ -41,12 +42,18 @@ export interface RunContext {
 	dispatched: (part: LhViewPart) => boolean;
 	/** The step boundary at this index shows the side-question entry or the teach divider. */
 	stepCarries: (index: number) => boolean;
+	/** The step boundary at this index carries only the side-question entry
+	 *  (no teach divider): it may fold away between two groups. */
+	sideOnly?: (index: number) => boolean;
 	/** The teaching-assistant checks placed at this boundary (index = parts.length: the turn's end). */
 	checksAt: (index: number) => readonly RunCheck[] | undefined;
 	/** A question call shown as the malformed-question retry card. */
 	malformed: (part: LhViewPart) => boolean;
 	/** A later turn has started a question: every answered question here may fold. */
 	laterQuestion: boolean;
+	/** This message is the turn still streaming (its last part may be the
+	 *  group's live tail: a question or a card tool still being written). */
+	live?: boolean;
 }
 
 /** A finding nobody has to act on any more. */
@@ -87,8 +94,9 @@ export function runRole(part: LhViewPart, index: number, ctx: RunContext): RunRo
 	if (tool in DISPATCH_LABELS) return "dispatch";
 	if ((QUESTION_TOOLS as readonly string[]).includes(tool)) {
 		if (ctx.malformed(part)) return "break";
-		// Unanswered questions live in the dock and render nothing here.
-		return part.state === "output-available" ? "question" : "glue";
+		// Unanswered questions live in the dock and render nothing here,
+		// but stay in the group (owner, 2026-12-05) until answered.
+		return part.state === "output-available" ? "question" : "asking";
 	}
 	if (ctx.reserved.has(tool)) return "break";
 	// A plugin tool: its background or dispatch card, or the plain fallback row.
@@ -130,7 +138,35 @@ export function runRoles(parts: readonly LhViewPart[], ctx: RunContext): RunRole
 		if (isQuestionPart(part)) thisStep = true;
 		if (part.type === "step-start") { laterStep ||= thisStep; thisStep = false; }
 	}
+	// The live tail (owner, 2026-12-05): a card tool still being written
+	// rides in the group so its header can say "Drawing"; once the card has
+	// something to show, it leaves as before.
+	const last = parts.length - 1;
+	const tail = parts[last];
+	if (ctx.live && tail && isWrittenCard(tail)) roles[last] = "tool";
+	// Groups with nothing shown between them merge (owner, 2026-12-05): a
+	// boundary that only carries the side-question entry, with group rows
+	// on both sides, folds away along with that entry.
+	const member = (role: RunRole | undefined) => role !== undefined && role !== "glue" && role !== "break";
+	const nearest = (from: number, step: 1 | -1) => {
+		let index = from + step;
+		while (index >= 0 && index < roles.length && roles[index] === "glue") index += step;
+		return roles[index];
+	};
+	parts.forEach((part, index) => {
+		if (part.type !== "step-start" || roles[index] !== "break" || !ctx.sideOnly?.(index)) return;
+		if (member(nearest(index, -1)) && member(nearest(index, 1))) roles[index] = boundaryRole(index, ctx);
+	});
 	return roles;
+}
+
+/** Card tools whose card closes the group once it has something to show
+ *  (owner, 2026-12-05: "Header until card shows"). */
+const CARD_TOOLS: ReadonlySet<string> = new Set(["visual", "demo", "memory_commit", "problem", "conclude", "offer_practice", "show_image"]);
+
+/** A card tool the teacher is still writing. */
+function isWrittenCard(part: LhViewPart): boolean {
+	return part.state === "input-streaming" && part.type.startsWith("tool-") && CARD_TOOLS.has(part.type.slice("tool-".length));
 }
 
 export type TranscriptRow =
@@ -140,7 +176,7 @@ export type TranscriptRow =
 /** Split the rows into single rows and groups. A group spans its first
  *  member to its last; glue after the last member stays outside (a
  *  hairline before the prose that follows). */
-export function groupToolRuns(roles: readonly RunRole[]): TranscriptRow[] {
+export function groupToolRuns(roles: readonly RunRole[], order: readonly number[] = roles.map((_, index) => index)): TranscriptRow[] {
 	const rows: TranscriptRow[] = [];
 	let run: number[] = [];
 	const flush = () => {
@@ -151,7 +187,8 @@ export function groupToolRuns(roles: readonly RunRole[]): TranscriptRow[] {
 		for (const index of run.slice(last + 1)) rows.push({ kind: "part", index });
 		run = [];
 	};
-	roles.forEach((role, index) => {
+	order.forEach((index) => {
+		const role = roles[index]!;
 		if (role === "break") {
 			flush();
 			rows.push({ kind: "part", index });
@@ -163,6 +200,40 @@ export function groupToolRuns(roles: readonly RunRole[]): TranscriptRow[] {
 	});
 	flush();
 	return rows;
+}
+
+/** The order the rows show in (owner, 2026-12-05: "Thinking moves
+ *  down"): when thinking is followed by prose and then a question, the
+ *  thinking shows after the prose, right before the question, so the two
+ *  fold into one group ("Thought for 30s, asked 1 question"). Only the
+ *  thinking directly before the prose moves; boundaries stay in place. A
+ *  question the learner just answered (shown on its own) gets the thinking
+ *  right above its card. `roles` covers parts plus the turn's end. */
+export function displayOrder(parts: readonly LhViewPart[], roles: readonly RunRole[]): number[] {
+	const order = roles.map((_, index) => index);
+	const isProse = (index: number) => roles[index] === "break" && parts[index]?.type === "text";
+	const isQuestion = (index: number) => {
+		const part = parts[index];
+		if (!part || !isQuestionPart(part)) return false;
+		return roles[index] === "asking" || roles[index] === "question" || (roles[index] === "break" && part.state === "output-available");
+	};
+	const moves: Array<{ thinking: number[]; before: number }> = [];
+	let index = 0;
+	while (index < parts.length) {
+		if (!isProse(index)) { index++; continue; }
+		const proseStart = index;
+		while (index < parts.length && (isProse(index) || roles[index] === "glue")) index++;
+		if (!isQuestion(index)) continue;
+		const thinking: number[] = [];
+		for (let back = proseStart - 1; back >= 0 && (roles[back] === "thinking" || roles[back] === "glue"); back--) {
+			if (roles[back] === "thinking") thinking.unshift(back);
+		}
+		if (thinking.length > 0) moves.push({ thinking, before: index });
+	}
+	if (moves.length === 0) return order;
+	const moved = new Set(moves.flatMap((move) => move.thinking));
+	const ahead = new Map(moves.map((move) => [move.before, move.thinking]));
+	return order.flatMap((index) => moved.has(index) ? [] : [...(ahead.get(index) ?? []), index]);
 }
 
 /** One row of a group as the summary reads it. */
@@ -225,6 +296,8 @@ export function runSummary(items: readonly RunItem[], skipLast = false, thoughtM
 				add("assessment", (n) => n === 0 ? "assessed" : `assessed ${n} ${plural(n, "strand", "strands")}`, strands, 1);
 				break;
 			}
+			// A waiting question counts too (owner, 2026-12-05), with no verdict yet.
+			case "asking":
 			case "question": {
 				const verdict = part ? answerVerdict(part.output) : null;
 				if (verdict) verdicts.set(verdict, (verdicts.get(verdict) ?? 0) + 1);
@@ -277,6 +350,24 @@ export function answerVerdict(output: unknown): Verdict | null {
 	return answer.correct ? "correct" : "incorrect";
 }
 
+/** The live header's short verb for tools without row words (owner,
+ *  2026-12-05: "Short verbs only"). */
+const LIVE_VERBS: Readonly<Record<string, string>> = {
+	plan_init: "Planning",
+	probe: "Probing",
+	quiz: "Asking", recall: "Asking", explain: "Asking", ask_user_question: "Asking",
+	probe_done: "Assessing",
+	research: "Researching",
+	pdf: "Reading PDF",
+	visual: "Drawing",
+	demo: "Building demo",
+	memory_commit: "Writing memory",
+	// Practice (owner, 2026-12-05: "出题也写Asking", every status it can say).
+	problem: "Asking",
+	conclude: "Grading",
+	offer_practice: "Offering practice",
+};
+
 /** What a group still being written is doing, for its live header (owner,
  *  2026-12-05: "like Claude"): a thought shows its first line, a tool still
  *  being written or running says what it acts on ("Reading notes.md");
@@ -285,9 +376,11 @@ export function runLiveLabel(last: LhViewPart | undefined): string {
 	// The thought's first line as it streams (owner, 2026-12-05); "Thinking"
 	// until it has words.
 	if (last?.type === "reasoning") return thinkingPreview(typeof last.text === "string" ? last.text : "") || "Thinking";
+	if (last && isRetryPart(last)) return "Retrying";
 	if (last?.type.startsWith("tool-") && (last.state === "input-streaming" || last.state === "input-available")) {
 		const tool = last.type.slice("tool-".length);
-		if (!hasToolRowWords(tool)) return toolActivityLabel(tool).replace(/…$/, "");
+		// Any other tool (a plugin's) says "Using <tool>", like its row's "Used <tool>".
+		if (!hasToolRowWords(tool)) return LIVE_VERBS[tool] ?? `Using ${tool}`;
 		const { verb, target } = toolRowWords(tool, last.input, true);
 		return target ? `${verb} ${target}` : verb;
 	}

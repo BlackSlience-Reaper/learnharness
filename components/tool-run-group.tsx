@@ -10,7 +10,7 @@ import { usePlugins } from "@/components/plugins";
 import { reservedToolRendererNames } from "@/components/plugin-renderers";
 import type { LhViewPart } from "@/src/core";
 import { InToolRunGroupContext } from "@/components/thinking-preview";
-import { formatElapsed, groupToolRuns, pluginCallDispatched, runLiveLabel, runMessageId, runRoles, runSummary, runThoughtMs, type RunCheck, type RunContext } from "@/components/tool-run-groups";
+import { displayOrder, formatElapsed, groupToolRuns, pluginCallDispatched, runLiveLabel, runMessageId, runRoles, runSummary, runThoughtMs, type RunCheck, type RunContext } from "@/components/tool-run-groups";
 
 /** The time since `since` (ms), ticking each second. */
 function Elapsed({ since }: { since: number }) {
@@ -27,14 +27,19 @@ function Elapsed({ since }: { since: number }) {
  *  Claude's (owner, 2026-12-05). Always starts collapsed. While it is the
  *  turn's live tail the header says what is happening now and for how long
  *  ("Reading notes.md 1m 12s"); once done, the summary. */
-export function ToolRunGroup({ summary, liveLabel, startedAt, children }: {
+export function ToolRunGroup({ summary, liveLabel, startedAt, autoOpen = false, children }: {
 	summary: string;
 	liveLabel: string | null;
 	/** When the group's first step started (ms): the live timer counts from it. */
 	startedAt?: number;
+	/** It holds the answer the learner just gave (owner, 2026-12-05: in a run
+	 *  of questions the answered one opens, to see whether it was right). It
+	 *  opens once when this turns true; closing it stays the learner's call. */
+	autoOpen?: boolean;
 	children: ReactNode;
 }) {
-	const [open, setOpen] = useState(false);
+	const [open, setOpen] = useState(autoOpen);
+	useEffect(() => { if (autoOpen) setOpen(true); }, [autoOpen]);
 	return (
 		<div data-testid="tool-run-group" className="my-1 w-full max-w-3xl">
 			<button
@@ -66,7 +71,7 @@ export function ToolRunGroup({ summary, liveLabel, startedAt, children }: {
  *  `rows` is chat.tsx's own rendering of each part, index-aligned with
  *  `parts`; `renderChecks` draws the teaching-assistant checks placed at a
  *  boundary (parts.length: the turn's end). */
-export function ToolRunRows({ parts, rows, live, stepTime, stepCarries, checksAt, renderChecks, malformed, laterQuestion }: {
+export function ToolRunRows({ parts, rows, live, stepTime, stepCarries, sideOnly, checksAt, renderChecks, malformed, laterQuestion }: {
 	parts: readonly LhViewPart[];
 	rows: readonly ReactNode[];
 	/** This message is the turn still streaming. */
@@ -74,6 +79,7 @@ export function ToolRunRows({ parts, rows, live, stepTime, stepCarries, checksAt
 	/** A saved message's step: when it started and, once done, how long it took (ms). */
 	stepTime?: (messageId: string) => { startedAt: number; durationMs?: number } | undefined;
 	stepCarries: RunContext["stepCarries"];
+	sideOnly?: RunContext["sideOnly"];
 	checksAt: (index: number) => readonly RunCheck[] | undefined;
 	renderChecks: (index: number) => ReactNode;
 	malformed: RunContext["malformed"];
@@ -86,24 +92,27 @@ export function ToolRunRows({ parts, rows, live, stepTime, stepCarries, checksAt
 		reserved: new Set(reservedToolRendererNames()),
 		customRenderers: new Set(snapshot.toolRenderers.map((entry) => entry.renderer.toolName)),
 		dispatched: (part) => pluginCallDispatched(part, jobs),
-		stepCarries, checksAt, malformed, laterQuestion,
+		stepCarries, sideOnly, checksAt, malformed, laterQuestion, live,
 	};
 	const roles = runRoles(parts, ctx);
+	// The newest answered question folded into a group (live turns only).
+	const newestAnswer = roles.lastIndexOf("question");
 	const end = parts.length;
 	// Outside a group: the part as chat renders it; the turn's end is its checks.
 	const single = (index: number) => index === end
 		? <Fragment key="end-checks">{renderChecks(end)}</Fragment>
 		: rows[index];
-	return <>{groupToolRuns(roles).map((row) => {
+	return <>{groupToolRuns(roles, displayOrder(parts, roles)).map((row) => {
 		if (row.kind === "part") return single(row.index);
 		const lastIndex = row.indices[row.indices.length - 1]!;
 		const liveLabel = live && lastIndex === end - 1 ? runLiveLabel(parts[lastIndex]) : null;
 		const firstMessage = liveLabel !== null ? runMessageId(parts, row.indices[0]!) : undefined;
+		const autoOpen = live && newestAnswer !== -1 && row.indices.includes(newestAnswer);
 		const items = row.indices.map((index) => ({
 			role: roles[index]!, part: parts[index], checks: roles[index] === "check" ? checksAt(index) : undefined,
 		}));
 		return (
-			<ToolRunGroup key={`run-${row.indices[0]}`} liveLabel={liveLabel}
+			<ToolRunGroup key={`run-${row.indices[0]}`} liveLabel={liveLabel} autoOpen={autoOpen}
 				summary={runSummary(items, liveLabel !== null, runThoughtMs(parts, row.indices, (id) => stepTime?.(id)?.durationMs))}
 				startedAt={firstMessage ? stepTime?.(firstMessage)?.startedAt : undefined}>
 				{row.indices.map((index) => {

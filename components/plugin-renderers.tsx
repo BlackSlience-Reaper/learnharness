@@ -11,6 +11,8 @@ import { DispatchCard } from "@/components/artifacts/dispatch-card";
 import { JobsContext } from "@/components/jobs-context";
 import { sourceMessageIdOf, useRenderFailureReport } from "@/components/render-failure-report";
 import { FigureCommentArea } from "@/components/figure-comment";
+import { BrailleSpinner } from "@/components/braille-spinner";
+import { Shimmer } from "@/components/ai-elements/shimmer";
 
 /** The Markdown dispatch uses this same exclusive built-in language. */
 export const BUILTIN_MERMAID_LANGUAGE = "mermaid";
@@ -51,17 +53,42 @@ function RendererMount({ registration, mount, label, fallback, onFailure, figure
 	return figure ? <FigureCommentArea language={figure.language} source={figure.source}>{host}</FigureCommentArea> : host;
 }
 
+/** A figure still being written or drawn (owner, 2026-12-05: "Drawing
+ *  for figures"): the working grammar of the teacher's group header. */
+export function DrawingStatus() {
+	return (
+		<div data-testid="figure-drawing" aria-busy="true" className="my-2 flex items-center gap-2 text-sm text-muted-foreground">
+			<BrailleSpinner label="Drawing" />
+			<Shimmer duration={3} spread={0.4} className="text-sm">Drawing</Shimmer>
+		</div>
+	);
+}
+
 export function PluginCodeBlock({ language, source, meta, incomplete, fallback }: Omit<PluginCodeBlockProps, "signal"> & { fallback: ReactNode }) {
 	const { snapshot } = usePlugins();
 	const report = useRenderFailureReport();
 	const registration = snapshot.codeBlocks.find(entry => entry.renderer.language === language);
-	const mount = useMemo<PluginMount>(() => (container, signal) => registration?.renderer.mount(container, { language, source, meta, incomplete, signal }),
-		[registration, language, source, meta, incomplete]);
+	// The mount still drawing: a plugin's mount settles once its figure is drawn.
+	const [drawing, setDrawing] = useState<PluginMount | null>(null);
+	const mount = useMemo<PluginMount>(() => {
+		const self: PluginMount = async (container, signal) => {
+			if (!incomplete) setDrawing(() => self);
+			try {
+				return await registration?.renderer.mount(container, { language, source, meta, incomplete, signal });
+			} finally {
+				setDrawing((current: PluginMount | null) => current === self ? null : current);
+			}
+		};
+		return self;
+	}, [registration, language, source, meta, incomplete]);
 	if (!registration) return <>{fallback}</>;
 	// A fence still being written is not a failure of the finished block.
-	return <RendererMount registration={registration} mount={mount} label={`Plugin code block (${language})`} fallback={fallback}
-		onFailure={report && !incomplete ? (error, messageId) => report({ kind: "code-block", language, source, error, ...(messageId ? { messageId } : {}) }) : undefined}
-		figure={incomplete ? undefined : { language, source }} />;
+	return <>
+		{(incomplete || drawing === mount) && <DrawingStatus />}
+		<RendererMount registration={registration} mount={mount} label={`Plugin code block (${language})`} fallback={fallback}
+			onFailure={report && !incomplete ? (error, messageId) => report({ kind: "code-block", language, source, error, ...(messageId ? { messageId } : {}) }) : undefined}
+			figure={incomplete ? undefined : { language, source }} />
+	</>;
 }
 
 /** Preserve native text (and an honest image attachment note) when no details
