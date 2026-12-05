@@ -124,6 +124,10 @@ export interface IntakeLockState {
 	/** The most recently active intake session (any project) that never
 	 *  saved anything; null when there is none or nothing is locked. */
 	resumeChatId: string | null;
+	/** Locked and the learner has closed the quick identity check once
+	 *  (memory.intakeCheckDismissed): composers show "Verification
+	 *  Required" instead of taking input. Absent = false. */
+	composerLocked?: boolean;
 }
 
 /** The machine-readable code of the 403 every teach/practice entry point

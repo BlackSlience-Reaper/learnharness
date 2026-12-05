@@ -23,6 +23,8 @@ import type { MemoryCommitDetails } from "../src/core/memory.ts";
 const { MEMORY_DIR, MEMORY_FILE, PATHS, SETTINGS_FILE } = await import("../config.ts");
 const chatsRoute = await import("../app/api/chats/route.ts");
 const lockRoute = await import("../app/api/memory/intake-lock/route.ts");
+const memoryOpsRoute = await import("../app/api/memory/ops/route.ts");
+const memoryInstructRoute = await import("../app/api/memory/instruct/route.ts");
 const sideChatsRoute = await import("../app/api/chats/[id]/side-chats/route.ts");
 const questionAssistRoute = await import("../app/api/chats/[id]/question-assist/route.ts");
 const { handleChatInput } = await import("../src/server/chat-handler.ts");
@@ -32,6 +34,7 @@ const { settingsStore } = await import("../src/store/settings.ts");
 const { applyMemoryOps, emptyMemory, memoryLimits, INTAKE_REQUIRED_CODE } = await import("../src/core/memory.ts");
 const { DEFAULT_PROJECT_ID: D } = await import("../src/core/contracts/projects.ts");
 const { intakeLockState, intakeRequired } = await import("../src/server/memory.ts");
+const { parseMemorySettingsBody } = await import("../src/server/settings-body.ts");
 
 after(() => fs.rmSync(TMP_DATA, { recursive: true, force: true }));
 afterEach(() => {
@@ -103,7 +106,7 @@ describe("the lock state (GET /api/memory/intake-lock)", () => {
 	it("locked with no intake session: start a new one", async () => {
 		ready();
 		chatStore.createChat("a lesson");
-		assert.deepEqual(await lockState(), { locked: true, resumeChatId: null });
+		assert.deepEqual(await lockState(), { locked: true, resumeChatId: null, composerLocked: false });
 	});
 
 	it("offers the newest intake session while it never saved anything", async () => {
@@ -113,7 +116,7 @@ describe("the lock state (GET /api/memory/intake-lock)", () => {
 		const newest = chatStore.createChat("new intake", "intake");
 		await tick();
 		chatStore.createChat("a lesson after it");
-		assert.deepEqual(intakeLockState(), { locked: true, resumeChatId: newest.id });
+		assert.deepEqual(intakeLockState(), { locked: true, resumeChatId: newest.id, composerLocked: false });
 	});
 
 	it("a refused commit is not a save", async () => {
@@ -129,7 +132,39 @@ describe("the lock state (GET /api/memory/intake-lock)", () => {
 		await tick();
 		const finished = chatStore.createChat("finished", "intake");
 		chatStore.saveMessages(finished.id, [commitResult(true)]);
-		assert.deepEqual(intakeLockState(), { locked: true, resumeChatId: null });
+		assert.deepEqual(intakeLockState(), { locked: true, resumeChatId: null, composerLocked: false });
+	});
+});
+
+describe("closing the quick identity check (POST /api/memory/intake-lock)", () => {
+	it("locks the composer from then on, stored in the settings record", async () => {
+		ready();
+		const res = await lockRoute.POST();
+		assert.equal(res.status, 200);
+		assert.deepEqual(await res.json(), { locked: true, resumeChatId: null, composerLocked: true });
+		assert.equal(settingsStore.readSettings()?.memory?.intakeCheckDismissed, true);
+		assert.deepEqual(await lockState(), { locked: true, resumeChatId: null, composerLocked: true });
+	});
+
+	it("keeps the rest of the memory section and the other sections", async () => {
+		settingsStore.writeSettings({ version: 1, models: READY, memory: { enabled: true, capacityTokens: 20_000 } });
+		await lockRoute.POST();
+		const record = settingsStore.readSettings();
+		assert.deepEqual(record?.memory, { enabled: true, capacityTokens: 20_000, intakeCheckDismissed: true });
+		assert.deepEqual(record?.models, READY);
+	});
+
+	it("never locks a composer while the intake lock is lifted", async () => {
+		ready();
+		await lockRoute.POST();
+		seedMemory();
+		assert.deepEqual(await lockState(), { locked: false, resumeChatId: null });
+	});
+
+	it("a Settings → Memory save keeps the flag (the section parser accepts it)", () => {
+		const parsed = parseMemorySettingsBody({ enabled: true, intakeCheckDismissed: true });
+		assert.deepEqual(parsed, { ok: true, settings: { enabled: true, intakeCheckDismissed: true } });
+		assert.equal(parseMemorySettingsBody({ intakeCheckDismissed: "yes" }).ok, false);
 	});
 });
 
@@ -169,6 +204,16 @@ describe("the 403 on every teach/practice entry point", () => {
 		assert.notEqual((await handleChatInput(intake.id, { type: "text", text: "hello" })).status, 403);
 		const lesson = chatStore.createChat("lesson");
 		assert.notEqual((await handleChatInput(lesson.id, { type: "steers", steers: [] })).status, 403);
+	});
+
+	it("Settings → Memory writes (hand edits, instructions) are refused; only an intake writes", async () => {
+		const opsRes = await memoryOpsRoute.POST(new Request("http://localhost/api/memory/ops", { method: "POST", body: JSON.stringify({ operations: [{ op: "add_entry", topic: "profile", text: "x" }] }) }));
+		await assertLocked(opsRes);
+		await assertLocked(await memoryInstructRoute.POST(new Request("http://localhost/api/memory/instruct", { method: "POST", body: JSON.stringify({ instruction: "x" }) })));
+		assert.equal(intakeRequired(), true, "nothing was written");
+		seedMemory();
+		const after = await memoryOpsRoute.POST(new Request("http://localhost/api/memory/ops", { method: "POST", body: JSON.stringify({ operations: [{ op: "add_entry", topic: "profile", text: "Likes circuits" }] }) }));
+		assert.equal(after.status, 200, "unlocked once memory has content");
 	});
 
 	it("side questions and the question helper are refused in teach and practice sessions only", async () => {

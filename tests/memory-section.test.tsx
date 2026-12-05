@@ -54,6 +54,9 @@ async function fixture(
 			// The memory agents' model rows read the shared catalog; it is not
 			// part of what the section itself asks for.
 			if (String(url) === "/api/models") return Response.json({ models: [], providers: [], slots: {}, defaults: {} });
+			// The intake lock's read (components/intake-lock.tsx): unlocked
+			// here; the locked section is covered in intake-lock-screen.
+			if (String(url) === "/api/memory/intake-lock") return Response.json({ locked: false, resumeChatId: null });
 			const call = { url: String(url), method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined };
 			calls.push(call);
 			const res = respond(call);

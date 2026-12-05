@@ -35,6 +35,7 @@ import { timeAgo } from "@/components/sidebar";
 import { formatTokens, formatUsd } from "@/components/usage-format";
 import { CommitInput, SettingsGroup, SettingsRow, Toggle, type SettingsCommitResult } from "./controls.tsx";
 import { RoleModelRow } from "./agent-section.tsx";
+import { ComposerLock, INTAKE_LOCK_CLIENT_SEED, useIntakeLock, useQuickCheck } from "@/components/intake-lock";
 
 const SOURCE_LABEL: Record<MemoryEntry["source"]["actor"], string> = {
 	intake: "Intake",
@@ -89,6 +90,13 @@ export function MemorySection({
 	const projectRef = useRef(projectId);
 	projectRef.current = projectId;
 	const query = `projectId=${encodeURIComponent(projectId)}`;
+	// THE INTAKE LOCK (components/intake-lock.tsx): while memory is empty
+	// only an intake may write it — an instruction or a hand edit opens the
+	// quick identity check instead (what was typed stays); once the check
+	// has been closed, the instruction box is the "Verification Required"
+	// button. Start leaves Settings for the intake.
+	const intakeLock = useIntakeLock(INTAKE_LOCK_CLIENT_SEED);
+	const quickCheck = useQuickCheck(intakeLock, onNavigate);
 
 	const loadTopic = useCallback(async (id: string) => {
 		const res = await fetch(`/api/memory/topics/${encodeURIComponent(id)}?${query}`).catch(() => null);
@@ -148,6 +156,7 @@ export function MemorySection({
 	 *  answer that lands after the section moved to another project is the
 	 *  last project's: only the caller hears how it went. */
 	const applyOps = async (operations: MemoryOp[]): Promise<boolean> => {
+		if (intakeLock.locked) { quickCheck.openCheck(); return false; }
 		const requested = projectId;
 		setActionError(null);
 		const res = await fetch("/api/memory/ops", {
@@ -190,6 +199,7 @@ export function MemorySection({
 	const instruct = async () => {
 		const text = instruction.trim();
 		if (!text || running) return;
+		if (intakeLock.locked) { quickCheck.openCheck(); return; }
 		const requested = projectId;
 		setRunning(true);
 		setOutcome(null);
@@ -377,6 +387,7 @@ export function MemorySection({
 								</p>
 							)
 						)}
+						<ComposerLock locked={quickCheck.composerLocked} onVerify={quickCheck.openCheck}>
 						<form
 							data-testid="memory-instruct-form"
 							className="flex items-end gap-1.5 rounded-xl border border-border bg-card p-1.5"
@@ -406,9 +417,11 @@ export function MemorySection({
 								<ArrowUpIcon aria-hidden="true" className="size-4" />
 							</button>
 						</form>
+						</ComposerLock>
 					</div>
 				</>
 			)}
+			{quickCheck.dialog}
 		</>
 	);
 }

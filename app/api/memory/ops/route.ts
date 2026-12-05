@@ -10,9 +10,11 @@
  *     rejected with the reason) and the project's refreshed MemoryView.
  *   → 400 for a body that is not a list of operations; 404 for a projectId
  *     that is not a registered project.
+ *   → 403 { code: "intake_required" } while the intake lock holds: only an
+ *     intake writes the first memories (server/memory.ts intakeRequired).
  */
 
-import { applyUserMemoryOps, memoryView, requestedMemoryProject } from "@/src/server";
+import { applyUserMemoryOps, intakeRequired, intakeRequiredResponse, memoryView, requestedMemoryProject } from "@/src/server";
 import type { MemoryOp } from "@/src/core";
 
 export const dynamic = "force-dynamic";
@@ -20,6 +22,7 @@ export const dynamic = "force-dynamic";
 const MAX_OPERATIONS = 100;
 
 export async function POST(req: Request) {
+	if (intakeRequired()) return intakeRequiredResponse();
 	const body = (await req.json().catch(() => null)) as { operations?: unknown; projectId?: unknown } | null;
 	const operations = body?.operations;
 	if (!Array.isArray(operations) || operations.length === 0 || operations.length > MAX_OPERATIONS
