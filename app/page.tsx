@@ -17,9 +17,9 @@ export default function HomePage() {
 	// section / absent key → factory default on); re-read per navigation.
 	const rendering = resolveSettings(record ?? null).graph.rendering;
 	return (
-		// THE INTAKE LOCK: models ready, memory on and still empty — home is
-		// locked until an intake saves something. Server-rendered so the
-		// first frame is already locked; the page then follows it live.
+		// THE INTAKE LOCK: models ready, memory on and still empty — a teach
+		// or practice send opens the quick identity check until an intake
+		// saves something. Server-rendered; the page then follows it live.
 		<Home initialConfigured={slotsConfigured(record?.models)} rendering={rendering} intakeLock={intakeLockState()} />
 	);
 }

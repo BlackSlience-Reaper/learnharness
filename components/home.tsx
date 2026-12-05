@@ -8,7 +8,7 @@ import { SESSION_MODES, SESSION_MODE_LABEL, SESSION_MODE_PLACEHOLDER, type Sessi
 import { GraphView } from "@/components/graph-view";
 import { MinimalHome } from "@/components/minimal-home";
 import { SetupDialog } from "@/components/setup-dialog";
-import { IntakeLock, useIntakeLock } from "@/components/intake-lock";
+import { ComposerLock, SetupLock, useIntakeLock, useQuickCheck } from "@/components/intake-lock";
 import { ComposerActions, NodePickerControl } from "@/components/composer-actions";
 import { useModelSetup, selectedModelUnavailable, openModelPicker, ZeroKeysPill } from "@/components/setup-cta";
 import { DictationBar, joinDictation, useDictation } from "@/components/dictation";
@@ -78,9 +78,11 @@ export function Home({
 			setTopic(v);
 		},
 	});
-	// THE INTAKE LOCK: until an intake has saved to memory, home is covered
-	// by the lock card (components/intake-lock.tsx).
+	// THE INTAKE LOCK (components/intake-lock.tsx): until an intake has
+	// saved to memory, a teach or practice send opens the quick learner
+	// check; once closed, the composer is the "Verification Required" button.
 	const lock = useIntakeLock(intakeLock);
+	const quickCheck = useQuickCheck(lock);
 	const [busy, setBusy] = useState(false);
 	const startingRef = useRef(false);
 	const starterRef = useRef(new SessionStarter());
@@ -161,6 +163,12 @@ export function Home({
 		// picker. The server's admission gate remains the belt.
 		if (zeroKeys) {
 			setSetupOpen(true);
+			return;
+		}
+		// The intake lock: a teach or practice send opens the quick learner
+		// check instead (the draft stays); an intake starts as usual.
+		if (lock.locked && mode !== "intake") {
+			quickCheck.openCheck();
 			return;
 		}
 		const strong = catalog?.slots.strong?.model;
@@ -273,6 +281,10 @@ export function Home({
 						)}
 					/>
 					{startError && <p role="alert" className="mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+					{/* The composer lock: after the quick check was closed, the
+					    input and the row beneath it (mode switch, model picker)
+					    become one "Verification Required" button. */}
+					<ComposerLock locked={quickCheck.composerLocked} onVerify={quickCheck.openCheck}>
 					<form
 						data-attachment-composer=""
 						className="rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer) p-1.5"
@@ -357,6 +369,7 @@ export function Home({
 							</div>
 						}
 					/>
+					</ComposerLock>
 				</div>
 			</div>
 
@@ -377,9 +390,11 @@ export function Home({
 				<div ref={setFolderFilterSlot} data-testid="graph-folder-filter-slot" className="pointer-events-auto empty:hidden" />
 			</header>
 
-			{/* The intake lock: over the whole main area, after the header in
-			    the DOM so its own drag mask and toggle replace the header's. */}
-			<IntakeLock state={lock} />
+			{/* The setup card: over the whole main area until a provider is
+			    connected and the models are chosen; after the header in the
+			    DOM so its own drag mask and toggle replace the header's. */}
+			<SetupLock initialConfigured={initialConfigured} onOpenSetup={() => setSetupOpen(true)} />
+			{quickCheck.dialog}
 
 			{/* First-run setup (unconfigured): the CTA's target and the send
 			    interception's landing surface — stage 1 is the self-contained

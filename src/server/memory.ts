@@ -173,7 +173,22 @@ export function intakeLockState(): IntakeLockState {
 	// listChats is newest-first by updatedAt.
 	const newest = stores.chatStore.listChats().find((summary) => summary.kind === "intake");
 	const record = newest ? stores.chatStore.getChat(newest.id) : null;
-	return { locked: true, resumeChatId: record && !savedToMemory(record.messages) ? record.id : null };
+	return {
+		locked: true,
+		resumeChatId: record && !savedToMemory(record.messages) ? record.id : null,
+		composerLocked: effectiveSettings().memory.intakeCheckDismissed,
+	};
+}
+
+/** The learner closed the quick identity check: remember it in the settings
+ *  record (composed over the stored memory section), so every locked
+ *  composer shows "Verification Required" from now on, across restarts. */
+export function dismissIntakeCheck(): IntakeLockState {
+	const record = stores.settingsStore.readSettings() ?? { version: 1 };
+	if (!record.memory?.intakeCheckDismissed) {
+		stores.settingsStore.writeSettings({ ...record, memory: { ...record.memory, intakeCheckDismissed: true } });
+	}
+	return intakeLockState();
 }
 
 /** The refusal every teach/practice entry point answers while locked. */

@@ -93,7 +93,7 @@ import { MermaidOverlay, SessionMermaidContext, type SessionImage } from "@/comp
 import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog";
 import { ArrowRightIcon, BookUserIcon, DumbbellIcon, LightbulbIcon, MessageCircleQuestionIcon, PanelRightCloseIcon, PanelRightOpenIcon, WaypointsIcon } from "lucide-react";
 import type { IntakeLockState, MemorySnapshot, PlanBlockData } from "@/src/core";
-import { IntakeLock, useIntakeLock } from "@/components/intake-lock";
+import { ComposerLock, SetupLock, useIntakeLock, useQuickCheck } from "@/components/intake-lock";
 import { QuestionDock, type QuestionSetStep } from "@/components/question-dock";
 import { allReady, allSkipped, othersReady as setOthersReady, sendPlan, questionSetPosition, useQuestionSet, type HeldAnswer, type SetMemberState } from "@/components/question-set";
 import { QuestionSetHeldView, QuestionSetNav } from "@/components/question-set-nav";
@@ -360,6 +360,9 @@ export function Chat({
 	// THE INTAKE LOCK (components/intake-lock.tsx): a teach or practice
 	// session waits for an intake; an intake session is never locked.
 	const intakeLockView = useIntakeLock(intakeLock);
+	// A send while locked opens the quick identity check; once it has been
+	// closed, the dock is the "Verification Required" button.
+	const quickCheck = useQuickCheck(intakeLockView);
 	// Reattach plumbing (background-turn runner wave): the hook holds the
 	// settled terminal's callback — a stable ref assigned below, once
 	// syncFromServer exists (refs, not closures: no stale capture).
@@ -1012,6 +1015,8 @@ export function Chat({
 	const prepareText = (supplied?: string, openingAccepted?: () => void, beforePost?: (captured: string, images: readonly DraftImage[]) => boolean, suppliedImages?: readonly DraftImage[]) => {
 		const target = textTarget();
 		if (!target || pendingRef.current || pluginOwnsDock || activeProblemRef.current || compacting) return Promise.resolve(false);
+		// The intake lock: the quick identity check instead (the draft stays).
+		if (intakeLockView.locked) { quickCheck.openCheck(); return Promise.resolve(false); }
 		if (!busyRef.current && zeroKeys) { setSetupOpen(true); return Promise.resolve(false); }
 		if (!busyRef.current && selectedModelUnavailable(catalog, selectedModel)) { openModelPicker(); return Promise.resolve(false); }
 		let captured = "", capturedRevision = 0, sentImages: readonly DraftImage[] = [];
@@ -2742,6 +2747,7 @@ ${draft}` : item.text);
 					onEditQueuedSteer={sendAllowed ? editQueuedSteer : undefined}
 					onSendQueuedSteerNow={sendAllowed ? sendQueuedSteerNow : undefined}
 					selectionActions={selectionActions}
+					composerLock={{ locked: quickCheck.composerLocked, onVerify: quickCheck.openCheck }}
 					setupCta={
 						zeroKeys ? (
 							<ZeroKeysPill onOpen={() => setSetupOpen(true)} />
@@ -2914,10 +2920,10 @@ ${draft}` : item.text);
 				<AbortTurnDialog mode={abortAsk} onClose={closeAbortAsk} onConfirm={confirmAbort} busy={busy} />
 				</div>
 			</div>
-			{/* THE INTAKE LOCK: a teach or practice session takes no input until
-			    an intake has saved to memory. Last in the surface, so it covers
-			    the whole main area (the top bar and plan panel included). */}
-			<IntakeLock state={intakeLockView} />
+			{/* THE SETUP CARD: no session takes input until a provider is
+			    connected and the models are chosen. Last in the surface, so it
+			    covers the whole main area (the top bar and plan panel included). */}
+			<SetupLock initialConfigured={initialConfigured} onOpenSetup={() => setSetupOpen(true)} />
 		</div>
 		</CitationActionsContext.Provider>
 		</QuestionAttachmentRecordsContext.Provider>
@@ -2940,6 +2946,7 @@ ${draft}` : item.text);
 				// the learner sends it themselves.
 			}}
 		/>
+		{quickCheck.dialog}
 		</ChatActionsContext.Provider>
 	);
 }
@@ -3156,6 +3163,7 @@ export function DockOverlay({
 	dictationCancel,
 	dictationActive = false,
 	setupCta,
+	composerLock,
 	queuedSteers,
 	onEditQueuedSteer,
 	onSendQueuedSteerNow,
@@ -3255,6 +3263,10 @@ export function DockOverlay({
 	/** The persistent setup CTA (BYOK, owner 2026-09-22): the same pill
 	 *  home and /chat/new carry, above the composer while slots are unset. */
 	setupCta?: React.ReactNode;
+	/** THE COMPOSER LOCK (components/intake-lock.tsx): the whole dock — the
+	 *  composer or question and the stats row — becomes the "Verification
+	 *  Required" button while `locked`. */
+	composerLock?: { locked: boolean; onVerify: () => void };
 }) {
 	const controller = useOptionalInteractionLayers();
 	const { isAtBottom, scrollToBottom, scrollRef } = useStickToBottomContext();
@@ -3794,6 +3806,7 @@ export function DockOverlay({
 					// the flanks that follow it in the DOM.
 					className={`${DOCK} relative z-[1] transition-[translate] duration-300 ease-out`}
 					style={{ ...(adaptedW ? { maxWidth: adaptedW } : null), translate: `${dockShift}px` }}>
+					<ComposerLock locked={!!composerLock?.locked} onVerify={() => composerLock?.onVerify()}>
 					<div ref={viewportRef} data-dock-viewport="" className="pointer-events-auto">
 					<div ref={bodyRef}>
 					{setupCta}
@@ -3950,6 +3963,7 @@ export function DockOverlay({
 					    overlay is none by default. The isAtBottom/scrollToBottom
 					    context still reaches it — DockOverlay is a Conversation
 					    child. */}
+					</ComposerLock>
 					<ConversationScrollButton className="pointer-events-auto bottom-full mb-2" />
 				</div>
 				{/* Highlight-to-hint: selecting the question, its details or an

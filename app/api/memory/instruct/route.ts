@@ -9,16 +9,18 @@
  *     operation it submitted, applied or rejected.
  *   → 400 bad input · 404 a projectId that is not a registered project · 409 an instruction is already running (in any
  *     project) · 503 the strong model is not configured or its key is
- *     missing · 502 the run failed.
+ *     missing · 502 the run failed · 403 { code: "intake_required" } while
+ *     the intake lock holds (only an intake writes the first memories).
  *
  * One instruction, one run: there is no conversation to continue.
  */
 
-import { memoryManager, requestedMemoryProject } from "@/src/server";
+import { intakeRequired, intakeRequiredResponse, memoryManager, requestedMemoryProject } from "@/src/server";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
+	if (intakeRequired()) return intakeRequiredResponse();
 	const body = (await req.json().catch(() => null)) as { instruction?: unknown; projectId?: unknown } | null;
 	const projectId = requestedMemoryProject(body?.projectId);
 	if (projectId === null) return Response.json({ error: "No such project" }, { status: 404 });

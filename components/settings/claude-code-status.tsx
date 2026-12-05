@@ -224,7 +224,10 @@ function ClaudeCodeSignIn({ check }: { check: number }) {
 	</div>;
 }
 
-export function ClaudeCodeInstallationStatus() {
+/** `compact`: the first-run setup's subscription list, whose rows are a
+ *  label and a control (connection-controls ConnectionRow) rather than
+ *  Providers' marked two-line rows. Same state and controls either way. */
+export function ClaudeCodeInstallationStatus({ compact = false }: { compact?: boolean } = {}) {
 	const [enabled, setEnabled] = useState(false);
 	const [loaded, setLoaded] = useState(false);
 	const [saving, setSaving] = useState(false);
@@ -310,13 +313,25 @@ export function ClaudeCodeInstallationStatus() {
 	}, [enabled, refresh]);
 
 	const version = busy ? "Checking Claude Code…" : `Claude Code · ${claudeCodeStatusLabel(status).replace(/^Version (?=\d)/, "")}`;
-	return <SubscriptionRow icon="claude" name="Claude" testid="claude-code-installation"
-		status={!enabled ? "Off" : version}
-		control={<>
-			{enabled && <Button type="button" size="xs" variant="ghost" className="cursor-pointer text-muted-foreground hover:text-foreground disabled:cursor-not-allowed" disabled={busy} onClick={() => { void refresh(); setChecks((count) => count + 1); }} data-testid="claude-code-check-again">Check again</Button>}
-			<Toggle label="Claude Code" checked={enabled} disabled={!loaded || saving} onChange={(next) => void save(next)} />
-		</>}>
+	const control = <>
+		{enabled && <Button type="button" size="xs" variant="ghost" className="cursor-pointer text-muted-foreground hover:text-foreground disabled:cursor-not-allowed" disabled={busy} onClick={() => { void refresh(); setChecks((count) => count + 1); }} data-testid="claude-code-check-again">Check again</Button>}
+		<Toggle label="Claude Code" checked={enabled} disabled={!loaded || saving} onChange={(next) => void save(next)} />
+	</>;
+	const details = <>
 		{error && <p role="alert" className="text-xs text-error">{error}</p>}
 		{enabled && status?.state === "meets-minimum" && <ClaudeCodeSignIn check={checks} />}
+	</>;
+	if (compact) {
+		return <div className="flex flex-col gap-2" data-testid="claude-code-installation">
+			<div className="flex flex-wrap items-center gap-3">
+				<span className="font-ui text-xs text-foreground">Claude</span>
+				<span className="text-xs text-muted-foreground">{!enabled ? "Off" : version}</span>
+				<span className="ml-auto flex items-center gap-2">{control}</span>
+			</div>
+			{details}
+		</div>;
+	}
+	return <SubscriptionRow icon="claude" name="Claude" testid="claude-code-installation" status={!enabled ? "Off" : version} control={control}>
+		{details}
 	</SubscriptionRow>;
 }

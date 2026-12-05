@@ -277,6 +277,7 @@ export function resolveSettings(record: UserSettings | null): EffectiveSettings 
 			autoUpdate: record?.memory?.autoUpdate ?? FACTORY_SETTINGS.memory.autoUpdate,
 			updateChunkTokens: record?.memory?.updateChunkTokens ?? FACTORY_SETTINGS.memory.updateChunkTokens,
 			capacityTokens: record?.memory?.capacityTokens ?? FACTORY_SETTINGS.memory.capacityTokens,
+			intakeCheckDismissed: record?.memory?.intakeCheckDismissed ?? FACTORY_SETTINGS.memory.intakeCheckDismissed,
 		},
 		customProvider: {
 			baseUrl: record?.customProvider?.baseUrl ?? "",

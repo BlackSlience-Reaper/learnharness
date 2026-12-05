@@ -21,7 +21,7 @@ import { useDraftImages } from "@/components/draft-images";
 import type { DraftImage } from "@/components/pasted-images";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import { useProject } from "@/components/project-context";
-import { IntakeLock, useIntakeLock } from "@/components/intake-lock";
+import { ComposerLock, SetupLock, useIntakeLock, useQuickCheck } from "@/components/intake-lock";
 import { projectFetch } from "@/components/project-fetch";
 import type { ChatSettings, GraphSnapshot, IntakeLockState } from "@/src/core";
 
@@ -95,6 +95,7 @@ export function DraftShell({
 	onClearPicks,
 	overlay,
 	lock,
+	composerLock,
 	images,
 	onPasteImages,
 	onRemoveImage,
@@ -129,9 +130,12 @@ export function DraftShell({
 	 *  the graph view (the overlay fills its column, never the sidebar).
 	 *  Passed as a node so the pick state stays in NewSession. */
 	overlay?: ReactNode;
-	/** THE INTAKE LOCK (components/intake-lock.tsx): rendered last in the
+	/** THE SETUP CARD (components/intake-lock.tsx): rendered last in the
 	 *  shell's root, so it covers the whole draft — header included. */
 	lock?: ReactNode;
+	/** THE COMPOSER LOCK: the composer and its stats row become the
+	 *  "Verification Required" button while `locked`. */
+	composerLock?: { locked: boolean; onVerify: () => void };
 }) {
 	const controller = useOptionalInteractionLayers();
 	const pathname = usePathname();
@@ -222,6 +226,7 @@ export function DraftShell({
 									setup={setupCta}
 								/>
 								{startError && <p role="alert" className="pointer-events-auto mb-2 text-sm text-destructive">{OPENING_PROMPT_FAILURE}</p>}
+								<ComposerLock locked={!!composerLock?.locked} onVerify={() => composerLock?.onVerify()}>
 								<div data-attachment-composer="" className="pointer-events-auto overflow-hidden rounded-[1.25rem] border border-(--lh-composer-edge) bg-(--lh-composer)">
 									<Composer
 										busy={busy}
@@ -247,6 +252,7 @@ export function DraftShell({
 									dictationSlot={<DictationBar dictation={dictation} />}
 									turns={[]}
 								/>
+								</ComposerLock>
 							</div>
 						</div>
 					</div>
@@ -276,8 +282,12 @@ export function NewSession({ initialConfigured, mode = "teach", intakeLock }: {
 	intakeLock?: IntakeLockState;
 }) {
 	const router = useRouter();
-	// THE INTAKE LOCK: the Teaching and Practice drafts wait for an intake.
+	// THE INTAKE LOCK: on the Teaching and Practice drafts a send opens the
+	// quick identity check; once closed, the composer is locked.
 	const lock = useIntakeLock(intakeLock);
+	const quickCheck = useQuickCheck(lock);
+	const locked = lock.locked;
+	const openCheck = quickCheck.openCheck;
 	const [text, setText] = useState("");
 	/* The draft MIRROR ("nothing gets lost" round, 2026-10-01): the shell's
 	 * finish-first send calls THIS send after the dictation flush — which
@@ -359,6 +369,11 @@ export function NewSession({ initialConfigured, mode = "teach", intakeLock }: {
 			setSetupOpen(true);
 			return;
 		}
+		// The intake lock: the quick identity check instead (the draft stays).
+		if (locked) {
+			openCheck();
+			return;
+		}
 		const strong = catalog?.slots.strong?.model;
 		if (selectedModelUnavailable(catalog, strong ? `${strong.provider}:${strong.id}` : undefined)) {
 			openModelPicker();
@@ -378,7 +393,7 @@ export function NewSession({ initialConfigured, mode = "teach", intakeLock }: {
 				setBusy(false);
 				setStartError(true);
 			});
-	}, [router, configured, zeroKeys, catalog, mode, projectId, draftImages.read]);
+	}, [router, configured, zeroKeys, catalog, mode, projectId, draftImages.read, locked, openCheck]);
 
 	return (
 		<>
@@ -392,7 +407,8 @@ export function NewSession({ initialConfigured, mode = "teach", intakeLock }: {
 				onPasteImages={draftImages.add}
 				onRemoveImage={draftImages.remove}
 				mode={mode}
-				lock={<IntakeLock state={lock} />}
+				lock={<SetupLock initialConfigured={initialConfigured} onOpenSetup={() => setSetupOpen(true)} />}
+				composerLock={{ locked: quickCheck.composerLocked, onVerify: openCheck }}
 				picks={picks}
 				onOpenPicker={openPicker}
 				onClearPicks={() => applyPicks([])}
@@ -449,6 +465,7 @@ export function NewSession({ initialConfigured, mode = "teach", intakeLock }: {
 					// waits in the composer; the learner sends it.
 				}}
 				/>
+			{quickCheck.dialog}
 		</>
 	);
 }

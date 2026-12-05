@@ -586,6 +586,12 @@ export interface MemorySettings {
 	 *  FLOOR 10_000; no ceiling. Lowering it below the current size deletes
 	 *  nothing: it only refuses further growth. */
 	capacityTokens?: number;
+	/** The learner closed the quick identity check (components/intake-lock.tsx)
+	 *  once: from then on, while the intake lock holds, every locked surface
+	 *  shows its composer as the "Verification Required" button. Written by
+	 *  POST /api/memory/intake-lock; kept in the record because the packaged
+	 *  app's origin changes per launch. */
+	intakeCheckDismissed?: boolean;
 }
 
 /** The model menu's shortlist: the models the user ticked in the shared
@@ -680,6 +686,7 @@ export const FACTORY_SETTINGS: FactorySettings = {
 		autoUpdate: true,
 		updateChunkTokens: 4096,
 		capacityTokens: MEMORY_CAPACITY_TOKENS_DEFAULT,
+		intakeCheckDismissed: false,
 	},
 };
 
@@ -1015,6 +1022,8 @@ function sanitizeMemory(raw: Record<string, unknown>): MemorySettings {
 	if (enabled !== undefined) out.enabled = enabled;
 	const autoUpdate = boolOrDrop(raw.autoUpdate);
 	if (autoUpdate !== undefined) out.autoUpdate = autoUpdate;
+	const intakeCheckDismissed = boolOrDrop(raw.intakeCheckDismissed);
+	if (intakeCheckDismissed !== undefined) out.intakeCheckDismissed = intakeCheckDismissed;
 	const chunk = raw.updateChunkTokens;
 	if (typeof chunk === "number" && Number.isFinite(chunk) && chunk > 0) {
 		out.updateChunkTokens = Math.max(MEMORY_UPDATE_CHUNK_TOKENS_FLOOR, Math.floor(chunk));

@@ -27,8 +27,9 @@ export default async function NewSessionPage({
 		<NewSession
 			initialConfigured={slotsConfigured(readSettingsRecord()?.models)}
 			mode={sessionMode}
-			// THE INTAKE LOCK: the Teaching and Practice drafts are locked until
-			// an intake saves something; the intake draft never is.
+			// THE INTAKE LOCK: a send on the Teaching and Practice drafts opens
+			// the quick identity check until an intake saves something; the
+			// intake draft never is locked.
 			intakeLock={sessionMode === "intake" ? undefined : intakeLockState()}
 		/>
 	);
