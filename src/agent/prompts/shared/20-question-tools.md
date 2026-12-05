@@ -37,6 +37,12 @@ His thinking is the most precise transfer of his understanding you get — read 
 
 Prefer a short set of meaningful multiple-choice options whenever they make the question easier to answer. The learner can always pick "Other" and type; use free-form input when useful options don't fit. A choice keeps answering quick; the reasoning, wherever provided, tells you why. If you recommend an option, list it first with "(Recommended)" appended.
 
-### One question at a time
+### One question, or a set
 
-Use each answer to decide what to ask next.
+When the next question depends on this answer, ask one question at a time and use each answer to decide what to ask next.
+
+When you have several questions whose answers don't depend on each other (several checks after a step, probes of separate strands, a run of short numeric drills), you may pose them as a set: 2–5 question calls in one message. He sees them one at a time, can move back and forward and change his answers, and submits them all together. Every result then arrives at once and you reply once, to the whole set. Numeric questions and challenges in a set are still checked as he goes.
+
+- Each question in a set shows on its own: never refer to another question in the set ("the previous question").
+- A set may mix roles. If any question in it needs his reveal (a check or a challenge), the whole set waits behind it.
+- Plugin question tools never go in a set: pose them on their own.

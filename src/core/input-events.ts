@@ -71,7 +71,10 @@ export type ChatInput =
 	 *  follows as his message. `opened`, `working` and `readingThinking`
 	 *  tell the teacher what he had done on the question. The message may
 	 *  carry pasted images, or be images alone. */
-	| { type: "question-aside"; toolCallId: string; text: string; images?: ImageContent[]; opened?: boolean; working?: string; readingThinking?: string }
+	| { type: "question-aside"; toolCallId: string; text: string; images?: ImageContent[]; opened?: boolean; working?: string; readingThinking?: string;
+		/** A question set: what he had on the OTHER open questions, which
+		 *  close with the pause. Keyed by their call ids. */
+		siblings?: Record<string, { opened?: boolean; working?: string }> }
 	| { type: "continue" }
 	/** The failed-turn retry (issue #110): the banner's Retry button. */
 	| { type: "retry" }
@@ -97,6 +100,20 @@ export type SteerInput = { type: "steers"; steers: LhMessage[] };
 
 /** Every input the turn composition accepts. */
 export type TurnInput = ChatInput | SteerInput;
+
+function parseAsideSiblings(value: unknown): Record<string, { opened?: boolean; working?: string }> | undefined {
+	if (value === undefined) return undefined;
+	if (!value || typeof value !== "object" || Array.isArray(value)) throw new ChatInputError("question-aside siblings must be an object");
+	const out: Record<string, { opened?: boolean; working?: string }> = {};
+	for (const [id, entry] of Object.entries(value as Record<string, unknown>)) {
+		if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new ChatInputError("question-aside sibling must be an object");
+		const { opened, working } = entry as { opened?: unknown; working?: unknown };
+		if (opened !== undefined && typeof opened !== "boolean") throw new ChatInputError("question-aside sibling opened must be true or false");
+		if (working !== undefined && typeof working !== "string") throw new ChatInputError("question-aside sibling working must be text");
+		out[id] = { ...(opened !== undefined ? { opened } : {}), ...(typeof working === "string" && working.trim() ? { working } : {}) };
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
 
 /** The dismissal event (owner design 2026-10-03, "A2"): NEVER composes a
  *  turn — the silent route appends + persists and wakes nothing. The
@@ -277,12 +294,14 @@ export function parseChatInput(input: unknown): ChatInput {
 				if (i[key] !== undefined && typeof i[key] !== "string") throw new ChatInputError(`question-aside ${key} must be text`);
 			}
 			if (i.opened !== undefined && typeof i.opened !== "boolean") throw new ChatInputError("question-aside opened must be true or false");
+			const siblings = parseAsideSiblings(i.siblings);
 			return {
 				type: "question-aside", toolCallId: i.toolCallId, text: i.text,
 				...(images ? { images } : {}),
 				...(i.opened !== undefined ? { opened: i.opened as boolean } : {}),
 				...(typeof i.working === "string" && i.working.trim() ? { working: i.working } : {}),
 				...(typeof i.readingThinking === "string" && i.readingThinking.trim() ? { readingThinking: i.readingThinking } : {}),
+				...(siblings ? { siblings } : {}),
 			};
 		}
 		case "continue":

@@ -94,7 +94,9 @@ import { AbortTurnDialog, type AbortMode } from "@/components/abort-turn-dialog"
 import { ArrowRightIcon, BookUserIcon, DumbbellIcon, LightbulbIcon, MessageCircleQuestionIcon, PanelRightCloseIcon, PanelRightOpenIcon, WaypointsIcon } from "lucide-react";
 import type { IntakeLockState, MemorySnapshot, PlanBlockData } from "@/src/core";
 import { IntakeLock, useIntakeLock } from "@/components/intake-lock";
-import { QuestionDock } from "@/components/question-dock";
+import { QuestionDock, type QuestionSetStep } from "@/components/question-dock";
+import { allReady, allSkipped, othersReady as setOthersReady, sendPlan, questionSetPosition, useQuestionSet, type HeldAnswer, type SetMemberState } from "@/components/question-set";
+import { QuestionSetHeldView, QuestionSetNav } from "@/components/question-set-nav";
 import { QuestionAskBox } from "@/components/question-ask-box";
 import { QuestionHints } from "@/components/question-hints";
 import { HINT_UNAVAILABLE, hintableQuestion, useQuestionAssist, type HintArgs, type QuestionAssistView } from "@/components/use-question-assist";
@@ -149,7 +151,9 @@ import { CoverageRing } from "@/components/extraction-coverage";
 import { Button } from "@/components/ui/button";
 import {
 	activeProblemOf,
+	assistMode,
 	pendingQuestionOf,
+	pendingQuestionSetOf,
 	malformedQuestionsOf,
 	dismissedAnswer,
 	endsInFailedTurn,
@@ -592,6 +596,12 @@ export function Chat({
 			// turn is STILL RUNNING, so the discard ALSO kills that turn; the
 			// route parks the dismissal (202) and the settle applies it.
 			const p = pendingRef.current;
+			// In a question set the discard skips the shown question only;
+			// nothing is sent until Submit all.
+			if (p && questionSetRef.current.active && !busyRef.current && skipSetQuestionRef.current) {
+				skipSetQuestionRef.current(p);
+				return;
+			}
 			if (p) {
 				const question = (p.input as { question?: string } | null)?.question ?? "";
 				void closeSideThreadRef.current(); // its note lands after the skip
@@ -640,15 +650,27 @@ export function Chat({
 	useServerEvent("plugins-changed", () => {
 		if ((pluginOwnsDock || pluginProblemIdentity) && status !== "submitted" && status !== "streaming") void reconcile();
 	});
-	const pending = findPendingToolCall(messages, pendingQuestionOf(nativeMessages));
+	// A QUESTION SET (several questions posed together, owner 2026-12-05):
+	// the dock shows one of them at a time; `pending` is the shown one.
+	const questionSetMembers = useMemo(() => pendingQuestionSetOf(nativeMessages), [nativeMessages]);
+	const questionSet = useQuestionSet(questionSetMembers);
+	const questionSetRef = useRef(questionSet);
+	questionSetRef.current = questionSet;
+	const pending = findPendingToolCall(messages, questionSet.shown ?? pendingQuestionOf(nativeMessages));
 	const malformedQuestions = malformedQuestionsOf(nativeMessages);
 	// The abort handler reads the pending question from a ref (the window
 	// listener is mount-scoped; the value it needs is render-scoped).
 	const pendingRef = useRef(pending);
 	pendingRef.current = pending;
+	/** Discard inside a question set: skip the shown question (set below). */
+	const skipSetQuestionRef = useRef<((member: { key: string; tool: string; input: unknown }) => void) | null>(null);
 	// An identical re-pose of the question he paused gets his selections,
 	// thinking and reading notes back, and reopens as it was. Adopted DURING
 	// render, before the dock mounts, so it seeds from the saved draft.
+	// A re-posed set gets every question's draft back, not only the shown one's.
+	if (kind === "teach" && questionSet.active) {
+		for (const member of questionSetMembers) if (member.key !== pending?.key) adoptAsideDraft(member);
+	}
 	const adoptedAside = pending && kind === "teach"
 		? adoptAsideDraft({ key: pending.key, tool: pending.tool, input: pending.input, toolCallId: pending.toolCallId }) : null;
 	// The question helper: the hints on this question (teaching sessions only).
@@ -714,7 +736,10 @@ export function Chat({
 	// A pending question can never precede its phase's seam in the transcript (the teacher's turn
 	// ends at the question call), so the session's current phase IS the
 	// question's phase.
-	const requiresReveal = pendingPlugin ? pendingPlugin.variant === "teach" && pendingPlugin.input.type === "check" : pending !== null && questionNeedsReveal(pending.tool, pending.input, phaseAt3(messages));
+	// A set arrives behind one reveal when any of its questions needs one.
+	const requiresReveal = pendingPlugin ? pendingPlugin.variant === "teach" && pendingPlugin.input.type === "check" : pending !== null && (questionSet.active
+		? questionSetMembers.some((member) => questionNeedsReveal(member.tool, member.input, phaseAt3(messages)))
+		: questionNeedsReveal(pending.tool, pending.input, phaseAt3(messages)));
 
 	const { expandByDefault } = useAppearance().appearance;
 	useEffect(() => {
@@ -797,7 +822,9 @@ export function Chat({
 				...(raw.confidence !== undefined ? { confidence: raw.confidence } : {}), images: [...(pasted?.answer ?? [])],
 			}, thinking: { text: raw.thinking ?? "", images: [...(pasted?.thinking ?? [])] }, readingThinking: { text: "", images: [] } };
 		}, () => {
-			const now = pendingQuestionOf(submissionLive.current.nativeMessages);
+			const now = questionSetRef.current.active
+				? pendingQuestionSetOf(submissionLive.current.nativeMessages).find((member) => member.key === original.key)
+				: pendingQuestionOf(submissionLive.current.nativeMessages);
 			return isCurrent() && !busyRef.current && now?.messageId === original.messageId && now.contentIndex === original.contentIndex && now.toolCallId === original.toolCallId && now.tool === original.tool;
 		}, async (prepared, attempt) => {
 			if (prepared.type !== "answer") return false;
@@ -807,11 +834,112 @@ export function Chat({
 			// Save newer native edits without changing the prepared payload.
 			capture();
 			attempt.deliver();
+			if (questionSetRef.current.active) {
+				holdSetAnswer(original, { type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } });
+				attempt.accepted();
+				return true;
+			}
 			// The card that replaces the question plays its grading once.
 			markAnswerFresh(original.toolCallId);
 			return send({ type: "answer", toolCallId: original.toolCallId, occurrence: target.question.occurrence, answer: { ...answer, ...(images ? { images } : {}) } }, attempt.accepted, original.key, attempt.refused);
 		});
 	};
+	// ── The question set's moves (components/question-set.ts) ──
+	const [setSending, setSetSending] = useState(false);
+	const setLeaveRef = useRef<(() => void) | null>(null);
+	const currentPhase = phases.at(-1) ?? "probe";
+	/** Submit all: every answer and skip in call order (the server takes a
+	 *  set's results in that order and wakes the teacher on the last). A set
+	 *  ending on a skip still gets the teacher's reply unless all were
+	 *  skipped (then it closes silently, like one discarded question). */
+	const sendQuestionSet = async (held: ReadonlyMap<string, HeldAnswer>) => {
+		const { steps, continueAfter } = sendPlan(questionSetRef.current.members, held);
+		setSetSending(true);
+		try {
+			for (const step of steps) {
+				if (step.held.kind === "skip") {
+					await dismissQuestion(step.member.toolCallId, step.held.answer, step.member.key);
+					continue;
+				}
+				markAnswerFresh(step.member.toolCallId);
+				if (!(await send(step.held.input, undefined, step.member.key))) return;
+			}
+			if (continueAfter) await send({ type: "continue" });
+		} finally {
+			setSetSending(false);
+		}
+	};
+	/** After a hold: the aimed question, else the next, else (the last) the send. */
+	const advanceQuestionSet = (key: string, held: ReadonlyMap<string, HeldAnswer>) => {
+		const set = questionSetRef.current;
+		const index = set.members.findIndex((member) => member.key === key);
+		const aimed = set.aim.current;
+		set.aim.current = null;
+		const target = aimed ?? (index < set.members.length - 1 ? index + 1 : "submit");
+		if (target === "submit") {
+			if (allReady(set.members, held)) void sendQuestionSet(held);
+			return;
+		}
+		set.go(target);
+	};
+	const holdSetAnswer = (member: { key: string; tool: string; input: unknown }, input: Extract<ChatInput, { type: "answer" }>) => {
+		const set = questionSetRef.current;
+		const entry: HeldAnswer = { kind: "answer", input, answer: input.answer, locked: assistMode(member.tool, member.input, currentPhase) !== "none" };
+		const held = new Map(set.held).set(member.key, entry);
+		set.hold(member.key, entry);
+		advanceQuestionSet(member.key, held);
+	};
+	skipSetQuestionRef.current = (member) => {
+		const set = questionSetRef.current;
+		const question = (member.input as { question?: string } | null)?.question ?? "";
+		const entry: HeldAnswer = { kind: "skip", answer: dismissedAnswer(toolQuestionKind(member.tool), question) };
+		const held = new Map(set.held).set(member.key, entry);
+		set.hold(member.key, entry);
+		set.aim.current = null;
+		if (allSkipped(set.members, held)) { void sendQuestionSet(held); return; }
+		const index = set.members.findIndex((m) => m.key === member.key);
+		if (index < set.members.length - 1) set.go(index + 1);
+	};
+	const questionSetStep: QuestionSetStep | undefined = questionSet.active && questionSet.shown ? {
+		last: questionSet.shownIndex === questionSet.members.length - 1,
+		othersReady: setOthersReady(questionSet.members, questionSet.held, questionSet.shown.key),
+		onLeaveUnheld: () => {
+			const set = questionSetRef.current;
+			if (!set.shown) return;
+			set.release(set.shown.key);
+			const aimed = set.aim.current;
+			set.aim.current = null;
+			const target = aimed ?? (set.shownIndex < set.members.length - 1 ? set.shownIndex + 1 : null);
+			if (typeof target === "number") set.go(target);
+		},
+		leaveRef: setLeaveRef,
+	} : undefined;
+	const goInQuestionSet = (index: number) => {
+		const set = questionSetRef.current;
+		set.aim.current = index;
+		if (setLeaveRef.current) setLeaveRef.current();
+		else { set.aim.current = null; set.go(index); }
+	};
+	const shownHeld = questionSet.shown ? questionSet.held.get(questionSet.shown.key) : undefined;
+	const shownSetState = questionSet.shown ? questionSet.states[questionSet.shownIndex] : undefined;
+	const dockQuestionSet: DockQuestionSet | undefined = questionSet.active && questionSet.shown && questionSetStep ? {
+		id: `set:${questionSet.setId}`,
+		index: questionSet.shownIndex,
+		states: questionSet.states,
+		sending: setSending,
+		onGo: goInQuestionSet,
+		step: questionSetStep,
+		held: (shownSetState === "locked" || shownSetState === "skipped") && shownHeld ? {
+			state: shownSetState,
+			card: shownHeld.kind === "answer" ? <AnsweredCard answer={shownHeld.answer} input={questionSet.shown.input} toolCallId={questionSet.shown.toolCallId} /> : undefined,
+			onPrimary: () => {
+				const set = questionSetRef.current;
+				if (questionSetStep.last) { if (allReady(set.members, set.held)) void sendQuestionSet(set.held); }
+				else set.go(set.shownIndex + 1);
+			},
+			onUnskip: () => { if (questionSet.shown) questionSet.release(questionSet.shown.key); },
+		} : undefined,
+	} : undefined;
 	const thinkingTarget = (): Extract<PluginSubmissionTarget, { type: "thinking" }> | undefined => {
 		const occurrence = activeProblemOccurrenceOf(nativeMessages);
 		if (!surfaceTarget || !activeProblem || activeProblem.pluginProblem || !occurrence) return;
@@ -2463,7 +2591,7 @@ ${draft}` : item.text);
 														// transcript; answered ones render as graded records.
 														if (part.state === "output-available") {
 															return (
-																<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} sourceMessageId={part.sourceMessageId} />
+																<AnsweredCard key={pi} answer={part.output as QuestionAnswerData} input={part.input} toolCallId={part.toolCallId} sourceMessageId={part.sourceMessageId} setPosition={questionSetPosition(m.parts, part)} />
 															);
 														}
 														return null;
@@ -2545,12 +2673,13 @@ ${draft}` : item.text);
 					viewReader={inputViewReader}
 					viewTargets={surfaceTarget ? { text: textTarget()!, answer: builtinTarget, thinking: thinkingTarget(), pluginQuestion: pluginQuestionTarget(), pluginProblem: pluginProblemTarget() } : undefined}
 					pending={pending}
+					questionSet={dockQuestionSet}
 					onPrepareBuiltin={prepareBuiltin}
 					onBuiltinPendingInput={question => { const target = builtinTarget(question); return !!target && !!pluginManager?.hasPendingSubmissionInput(target); }}
 					onPrepareThinking={prepareThinking}
 					pendingThinkingInput={pendingThinkingInput}
 					onPreparePluginQuestion={preparePluginQuestion}
-					preparing={submissionRunner.occupied}
+					preparing={submissionRunner.occupied || setSending}
 					preparationStatus={<>
 						{preparationError && <p role="alert" className="px-4 py-2 text-sm text-destructive">{preparationError}</p>}
 					</>}
@@ -2671,6 +2800,11 @@ ${draft}` : item.text);
 					)}
 					onSubmitAnswer={(output) => {
 						if (!pending) return;
+						if (questionSetRef.current.active) {
+							if (output.dismissed) skipSetQuestionRef.current?.(pending);
+							else holdSetAnswer(pending, { type: "answer", toolCallId: pending.toolCallId, answer: output });
+							return;
+						}
 						// THE ANSWER IS THE QUESTION CALL'S TOOL RESULT (fork 1, owner
 						// 2026-09-26): one input event, one turn — the hook appends
 						// the optimistic graded result (the AnsweredCard shows at
@@ -2966,10 +3100,25 @@ export interface DockAsk {
 /** The highlight-to-hint toolbar reads the card's marked text sources. */
 const captureQuestionSelection = (viewport: HTMLElement, selection: Selection | null) => captureSelection(viewport, selection, { attribute: QUESTION_SOURCE_ATTRIBUTE });
 
+/** The open question set as the dock shows it (components/question-set.ts). */
+interface DockQuestionSet {
+	/** The set's identity: one arrival for all its questions. */
+	id: string;
+	/** The shown question, 0-based. */
+	index: number;
+	states: readonly SetMemberState[];
+	sending: boolean;
+	onGo: (index: number) => void;
+	step: QuestionSetStep;
+	/** The shown question is locked (checked) or skipped: no form. */
+	held?: { state: "locked" | "skipped"; card?: React.ReactNode; onPrimary: () => void; onUnskip: () => void };
+}
+
 /** Host-only composition/test seam; never part of the plugin SDK. */
 export function DockOverlay({
 	viewReader, viewTargets, unavailableOccurrence,
 	pending,
+	questionSet,
 	onPrepareBuiltin, onBuiltinPendingInput, onPrepareThinking, pendingThinkingInput, onPreparePluginQuestion, preparing, preparationStatus,
 	pluginQuestion, pluginDraft, pluginAvailable, pluginReady, onPluginMicAvailable, onPluginSend, onPluginDismiss, unreadablePlugin, reconciliation, onRetrySync,
 	initialQuestionDraft,
@@ -3007,6 +3156,8 @@ export function DockOverlay({
 	viewTargets?: SessionViewTargets;
 	unavailableOccurrence?: import("@/src/core").PluginSubmissionOccurrence;
 	pending: ReturnType<typeof pendingQuestionOf>;
+	/** The open question set, when several questions were posed together. */
+	questionSet?: DockQuestionSet;
 	onPrepareBuiltin: PrepareBuiltinSubmission;
 	onBuiltinPendingInput: (question: QuestionData) => boolean;
 	onPrepareThinking: PrepareThinkingSubmission;
@@ -3114,7 +3265,9 @@ export function DockOverlay({
 	const [askFocused, setAskFocused] = useState(false);
 	const [questionRoot, setQuestionRoot] = useState<HTMLElement | null>(null);
 
-	const pendingId = pluginQuestion ? pluginQuestionOccurrenceKey(pluginQuestion.occurrence) : unreadablePlugin ? "unreadable-plugin-question" : pending?.key ?? null;
+	// A question set is ONE arrival: moving between its questions never
+	// re-runs the arrival (no second reveal, no re-collapse).
+	const pendingId = pluginQuestion ? pluginQuestionOccurrenceKey(pluginQuestion.occurrence) : unreadablePlugin ? "unreadable-plugin-question" : pending ? questionSet?.id ?? pending.key : null;
 	const ownsDock = !!pending || !!pluginQuestion || unreadablePlugin || !!practice;
 	const initialPendingRef = useRef(pendingId);
 	// Stable reader objects with `changed` from the start (React's development
@@ -3216,7 +3369,7 @@ export function DockOverlay({
 	const shellRef = useRef<HTMLDivElement>(null);
 	const contentRef = useRef<HTMLDivElement>(null);
 	const mode = pluginQuestion ? `plugin-question:${pendingId}` : unreadablePlugin ? "unreadable-plugin-question" : pending
-		? `question:${pending.key}`
+		? `question:${questionSet?.id ?? pending.key}`
 		: practice
 			? `practice:${pluginPractice?.snapshot.problemId ?? practice.toolCallId}`
 			: "chat";
@@ -3659,6 +3812,20 @@ export function DockOverlay({
 										The options were corrected — choose again.
 									</p>
 								)}
+								{questionSet && expanded && (
+									<QuestionSetNav index={questionSet.index} states={questionSet.states} onGo={questionSet.onGo} disabled={questionSet.sending} />
+								)}
+								{questionSet?.held ? (expanded && (
+									<QuestionSetHeldView
+										state={questionSet.held.state}
+										card={questionSet.held.card}
+										last={questionSet.step.last}
+										othersReady={questionSet.step.othersReady}
+										busy={questionSet.sending || !!preparing}
+										onPrimary={questionSet.held.onPrimary}
+										onUnskip={questionSet.held.onUnskip}
+									/>
+								)) : (
 								<QuestionDock
 									key={`${pending.toolCallId}:${questionResetToken ?? 0}`}
 									viewReader={nativeViewReader}
@@ -3685,7 +3852,9 @@ export function DockOverlay({
 									assistSlot={ask ? <QuestionHints hints={ask.assist.hints} pending={ask.assist.pendingHint} error={ask.assist.hintError} onRetry={hintEnabled && ask.assist.hintError === HINT_UNAVAILABLE ? ask.onRetryHint : undefined} /> : undefined}
 									onQuestionRoot={ask?.canHint && ask.settled ? setQuestionRoot : undefined}
 									answerAssist={ask ? { entries: ask.assist.entries, ready: ask.settled, busy: ask.assist.pendingHint, check: ask.assist.requestGrade } : undefined}
+									setStep={questionSet?.step}
 								/>
+								)}
 								{ask && (
 									<QuestionAskBox
 										value={ask.value}

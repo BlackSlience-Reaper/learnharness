@@ -903,7 +903,20 @@ export function pendingQuestionOf(messages: readonly LhMessage[]): PendingQuesti
 	// view ignores it too: it is NOT the learner's answer. Exclude it only
 	// from client authority, leaving persisted/server result policy intact.
 	const question = questionCallsOf(messages.filter(message => !isLiveQuestionPlaceholder(message))).find(call => call.status === "answerable");
-	if (!question) return null;
+	return question ? keyedPendingQuestion(messages, question) : null;
+}
+
+/** The open question SET: every answerable question call the newest
+ *  teacher message posed, in call order (the first is pendingQuestionOf).
+ *  Two or more make the dock a set the learner moves through and submits
+ *  together; one is the plain single question. */
+export function pendingQuestionSetOf(messages: readonly LhMessage[]): PendingQuestion[] {
+	return questionCallsOf(messages.filter(message => !isLiveQuestionPlaceholder(message)))
+		.filter(call => call.status === "answerable")
+		.map(call => keyedPendingQuestion(messages, call));
+}
+
+function keyedPendingQuestion(messages: readonly LhMessage[], question: QuestionCall): PendingQuestion {
 	let occurrences = 0;
 	for (const message of messages) {
 		// A streamed c_ assistant can temporarily coexist with its saved

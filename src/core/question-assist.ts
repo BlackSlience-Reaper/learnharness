@@ -73,7 +73,7 @@ export function questionAsideAppends(
 				opened: input.opened, working: input.working, readingThinking: input.readingThinking,
 				hints: hintSnapshots(record.questionAssists, call.toolCallId, call.messageId),
 			})
-			: asideAnswer(kind, call.tool, parsed.question, "batch");
+			: asideAnswer(kind, call.tool, parsed.question, "batch", input.siblings?.[call.toolCallId] ?? {});
 		return newAnswerResult(call.toolCallId, call.tool, answer);
 	});
 	return [...results, newUserMessage(input.text, input.images)];
@@ -257,6 +257,25 @@ export function remapDraftByValue(stash: AsideFormStash, tool: string, input: un
 		selection, thinking: stash.thinking, other: stash.other, text: stash.text, confidenceIndex,
 		...(stash.answerImages?.length ? { answerImages: stash.answerImages } : {}),
 		...(stash.thinkingImages?.length ? { thinkingImages: stash.thinkingImages } : {}),
+	};
+}
+
+/** The inverse of remapDraftByValue: a saved form draft as a stash by
+ *  option VALUE (a question-set sibling closed by a pause keeps its draft
+ *  this way for an identical re-pose). */
+export function stashFromDraft(draft: QuestionFormDraft, tool: string, input: unknown, toolCallId: string): AsideFormStash {
+	const parsed = parseQuestionInput(tool, input);
+	const multi = !!parsed && "multiSelect" in parsed && parsed.multiSelect === true;
+	const shown = parsed && "options" in parsed
+		? questionDisplayOptions(parsed.options, toolQuestionKind(tool), multi, toolCallId).options
+		: [];
+	const values = [...draft.selection.selected].flatMap((index) => shown[index] ? [shown[index]!.value] : []);
+	return {
+		values, dontKnow: draft.selection.dontKnow, otherSelected: draft.selection.otherSelected,
+		other: draft.other, text: draft.text, thinking: draft.thinking,
+		...(toolQuestionKind(tool) === "quiz" ? { confidence: CONFIDENCE_STOPS[draft.confidenceIndex] ?? CONFIDENCE_STOPS[DEFAULT_CONFIDENCE_INDEX] } : {}),
+		...(draft.answerImages?.length ? { answerImages: draft.answerImages } : {}),
+		...(draft.thinkingImages?.length ? { thinkingImages: draft.thinkingImages } : {}),
 	};
 }
 

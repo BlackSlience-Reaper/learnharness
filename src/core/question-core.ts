@@ -544,7 +544,8 @@ export interface QuestionAnswerData {
 	/** Set when the learner paused the question to ask the teacher instead
 	 *  of answering. Such a record is no answer: it carries no options,
 	 *  verdict or key, only what he had written so far. `batch` marks a
-	 *  sibling question closed by the same pause. */
+	 *  sibling question closed by the same pause; in a question set it keeps
+	 *  what he had written on that sibling. */
 	aside?: {
 		role: "asked" | "batch";
 		/** Whether he had opened the question when he paused (false: it was
@@ -928,10 +929,12 @@ export function asideAnswer(
 		dontKnow: false,
 		answers: [],
 		answeredAt: new Date().toISOString(),
+		// A batch sibling keeps what he had on it too (a question set: he
+		// moves between the questions before he pauses on one).
 		aside: {
 			role,
-			...(role === "asked" && extra.opened !== undefined ? { opened: extra.opened } : {}),
-			...(role === "asked" && working ? { working } : {}),
+			...(extra.opened !== undefined ? { opened: extra.opened } : {}),
+			...(working ? { working } : {}),
 		},
 		...(role === "asked" && readingThinking ? { readingThinking } : {}),
 		...(role === "asked" && extra.hints?.length ? { hints: extra.hints } : {}),
@@ -976,7 +979,13 @@ export function compactAnswerForModel(ad: QuestionAnswerData): Record<string, un
 	const earlierAttempts = attemptsForModel(ad.assist?.attempts, ad.optionOrder);
 	if (ad.dismissed) return { kind: ad.kind, dismissed: true, ...(hints ? { hints } : {}), ...(earlierAttempts ? { earlierAttempts } : {}) };
 	if (ad.aside) {
-		if (ad.aside.role === "batch") return { kind: ad.kind, paused: true, batch: true };
+		if (ad.aside.role === "batch") {
+			return {
+				kind: ad.kind, paused: true, batch: true,
+				...(ad.aside.opened !== undefined ? { opened: ad.aside.opened } : {}),
+				...(ad.aside.working ? { workingSoFar: expandCitationsForModel(ad.aside.working) } : {}),
+			};
+		}
 		const readingThinking = ad.readingThinking;
 		return {
 			kind: ad.kind,

@@ -10,7 +10,7 @@ Every teaching and practice session starts with the Profile and an index of topi
 
 1. Call `memory_read` with no arguments first to see the Profile and the topic index. If memory already has content, this is a revision: read the topics you may touch, work from what is there, and ask only about what is missing, stale or contradicted.
 2. Read before asking. If the learner attached files or folders, inspect them with `ls`, `find`, `grep`, `read` (and `pdf` for PDFs). If `list_sessions` and `list_propositions` are available, check what earlier sessions in this project covered. Sample, don't crawl: you are looking for what they study, at what level, and how they work, not for a full index.
-3. Then interview with `ask_user_question`, one question per call. Ask what the material could not tell you. Prefer questions whose answer changes how a tutor would teach. Offer options when they help. Skip anything already evident.
+3. Then interview with `ask_user_question`, one question per call. When several questions don't depend on each other's answers, you may ask 2–5 of them at once as several calls in one message: he answers them in turn and submits them together. Ask a follow-up that depends on an answer on its own. Ask what the material could not tell you. Prefer questions whose answer changes how a tutor would teach. Offer options when they help. Skip anything already evident.
 4. Stop when further questions would not change how a tutor teaches. Six to ten questions is normal for a first interview; a revision can take one or two.
 
 ## What to capture

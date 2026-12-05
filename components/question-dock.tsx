@@ -251,10 +251,26 @@ export interface QuestionDockProps {
 	 *  labels selectable text sources of their own: a drag that selects
 	 *  label text no longer toggles the option (a plain click still does). */
 	onQuestionRoot?: (element: HTMLElement | null) => void;
+	/** A question SET (several questions posed together): the button steps
+	 *  through them ("Next", "Submit all" on the last) instead of sending. */
+	setStep?: QuestionSetStep;
 	/** The question helper that checks a numeric answer, and a challenge's
 	 *  answers before one ends it (attempts, hints, Show answer). Absent =
 	 *  every answer is submitted as it stands. */
 	answerAssist?: DockAnswerAssist;
+}
+
+/** The dock's part in a question set (components/question-set.ts). */
+export interface QuestionSetStep {
+	/** The last question: the button sends the whole set. */
+	last: boolean;
+	/** Submit all waits until every other question is answered or skipped. */
+	othersReady: boolean;
+	/** He left without an answer to keep (an empty form, or a numeric
+	 *  answer or challenge left unchecked): only his draft is kept. */
+	onLeaveUnheld: () => void;
+	/** Filled by the dock: leave this question for the header arrows. */
+	leaveRef: { current: (() => void) | null };
 }
 
 export function QuestionDock({
@@ -282,6 +298,7 @@ export function QuestionDock({
 	assistSlot,
 	onQuestionRoot,
 	answerAssist,
+	setStep,
 }: QuestionDockProps) {
 	// The probe-phase names (owner, 2026-10-09) canonicalize onto their
 	// teach twins for every dock concern — parse dispatch, labels, kinds:
@@ -343,6 +360,7 @@ export function QuestionDock({
 					assistSlot={assistSlot}
 					onQuestionRoot={onQuestionRoot}
 					answerAssist={answerAssist}
+					setStep={setStep}
 				/>
 			</div>
 		</>
@@ -445,6 +463,7 @@ function QuestionDockForm({
 	assistSlot,
 	onQuestionRoot,
 	answerAssist,
+	setStep,
 }: Omit<QuestionDockProps, "expanded" | "onExpand" | "reveal">) {
 	const kind = toolQuestionKind(toolName);
 	const controller = useOptionalInteractionLayers();
@@ -735,10 +754,49 @@ function QuestionDockForm({
 		ladder.giveUp((assist) => finalSubmit(frozen, assist));
 	};
 
+	/* A QUESTION SET (owner, 2026-12-05): nothing is sent until Submit all.
+	 * Leaving a question keeps what he entered: an answer that could be
+	 * submitted is held through the same submit path (dictation flush,
+	 * plugin preparation), so Submit all sends exactly it. A numeric answer
+	 * or challenge is checked only on Next (`check`); the arrows keep its
+	 * draft unchecked. Anything else keeps the draft alone. */
+	const leave = (check: boolean) => {
+		if (!setStep) return;
+		if (canSubmit && (ladder.mode === "none" || check)) {
+			submit();
+			return;
+		}
+		if (checking) return;
+		void (async () => {
+			if (isDictationActive()) await finishDictation();
+			if (!stillHere()) return;
+			captureRequest();
+			setStep.onLeaveUnheld();
+		})();
+	};
+	const leaveRef = useRef(leave);
+	leaveRef.current = leave;
+	useEffect(() => {
+		if (!setStep) return;
+		const slot = setStep.leaveRef;
+		const fire = () => leaveRef.current(false);
+		slot.current = fire;
+		return () => { if (slot.current === fire) slot.current = null; };
+	}, [setStep]);
+	/** The button and Enter: submit, or in a set Next / Submit all. */
+	const primary = () => {
+		if (!setStep) { submit(); return; }
+		if (setStep.last) {
+			if (setStep.othersReady) submit();
+			return;
+		}
+		leave(true);
+	};
+
 	/* ENTER SUBMITS FROM ANYWHERE (owner round 6, 2026-10-05): the same
 	 * law as the practice dock — dictated answers rarely focus the field.
 	 * Rides submit() so the dictation-flush law is shared, not forked. */
-	useEnterSubmits(submit, rootRef);
+	useEnterSubmits(primary, rootRef);
 
 	// Selecting Other never clears the thinking field — two channels, the
 	// answer and the reasoning behind it, side by side.
@@ -912,7 +970,7 @@ function QuestionDockForm({
 			} else if (e.key === "Enter") {
 				if (kbdIdx === null || !canSubmit) return;
 				e.preventDefault();
-				submit();
+				primary();
 			}
 		};
 		document.addEventListener("keydown", onKeyDown);
@@ -1268,7 +1326,7 @@ function QuestionDockForm({
 									// included.
 									if (e.key === "Enter") {
 										e.preventDefault();
-										submit();
+										primary();
 									}
 							}}
 							placeholder={OTHER_PLACEHOLDER}
@@ -1350,7 +1408,7 @@ function QuestionDockForm({
 				className="border-t border-border/60 p-1.5"
 				onSubmit={(e) => {
 					e.preventDefault();
-					submit();
+					primary();
 				}}
 			>
 				{numeric && (
@@ -1379,7 +1437,7 @@ function QuestionDockForm({
 								// One line: every Enter submits.
 								if (e.key === "Enter") {
 									e.preventDefault();
-									submit();
+									primary();
 								}
 							}}
 							placeholder={NUMERIC_PLACEHOLDER}
@@ -1406,7 +1464,7 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-								if (tabToBlank(e, thinkingTextRef.current)) return;
+								if (tabToBlank(e, answerTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
@@ -1421,7 +1479,7 @@ function QuestionDockForm({
 								// ⌘/Ctrl+Enter also submits (universal across the app).
 								if (e.key === "Enter" && (e.metaKey || e.ctrlKey || !e.shiftKey)) {
 									e.preventDefault();
-									submit();
+									primary();
 								}
 							}}
 							onPasteImages={pastedImages.add}
@@ -1439,7 +1497,7 @@ function QuestionDockForm({
 							}}
 							onKeyDown={(e) => {
 								if (!isInteractionScopeEligible(e.currentTarget, controller)) return;
-								if (tabToBlank(e, answerTextRef.current)) return;
+								if (tabToBlank(e, thinkingTextRef.current)) return;
 								// Esc ends dictation (the dictate decisions: click-again
 								// or Esc) — stopPropagation claims it (keyboard wave
 								// A) so the window chain doesn't also abort a turn.
@@ -1455,7 +1513,7 @@ function QuestionDockForm({
 								// too — identical to the practice dock and the composer.
 								if (e.key === "Enter" && (!e.shiftKey || e.metaKey || e.ctrlKey)) {
 									e.preventDefault();
-									submit();
+									primary();
 								}
 							}}
 							onPasteImages={pastedImages.add}
@@ -1488,10 +1546,10 @@ function QuestionDockForm({
 						<Button
 							type="submit"
 							data-lh-primary=""
-							disabled={!canSubmit || compactionRunning || preparing || assistHeld}
+							disabled={(setStep && !setStep.last ? false : !canSubmit || (setStep?.last === true && !setStep.othersReady)) || compactionRunning || preparing || assistHeld}
 							className={cn(ladder.mode !== "ladder" && "ml-auto", "h-9 rounded-[6px] px-3.5 text-sm font-medium")}
 						>
-							{checking ? "Checking…" : "Submit answer"}
+							{checking ? "Checking…" : setStep ? (setStep.last ? "Submit all" : "Next") : "Submit answer"}
 						</Button>
 					</div>
 				</div>

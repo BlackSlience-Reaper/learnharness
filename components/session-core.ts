@@ -20,6 +20,7 @@ import {
 	activeProblemOf,
 	activeProblemOccurrenceOf,
 	pendingQuestionOf,
+	pendingQuestionSetOf,
 	failedResponseAtEnd,
 	measuredContextTokens,
 	newAnswerResult,
@@ -31,6 +32,7 @@ import {
 	questionAsideAppends,
 	questionFingerprint,
 	remapDraftByValue,
+	stashFromDraft,
 	withoutLiveQuestionPlaceholders,
 	type AsideFormStash,
 	type ChatInput,
@@ -354,11 +356,12 @@ export class SessionModel {
 	private base: LhMessage[];
 	private tail: LhMessage[] = [];
 	private questionDrafts = new Map<string, QuestionDraft>();
-	/** What he had on a question when he paused it to ask the teacher, kept
-	 *  (memory only, one slot) so an identical re-pose gets it back. */
-	private asideStash: AsideStash | null = null;
-	/** The re-pose that already took the stash, so repeated renders agree. */
-	private asideAdopted: { key: string; opened: boolean } | null = null;
+	/** What he had on each question when he paused to ask the teacher (the
+	 *  paused one and, in a question set, the others it closed), kept in
+	 *  memory so an identical re-pose gets it back. */
+	private asideStash: AsideStash[] | null = null;
+	/** The re-poses that already took a stash, so repeated renders agree. */
+	private asideAdopted = new Map<string, boolean>();
 	private pluginQuestionDrafts = new Map<string, PluginQuestionDraft>();
 	private pluginProblemDrafts = new Map<string, PluginProblemDraft>();
 	private pluginProblemAvailability?: PluginProblemAvailability;
@@ -973,7 +976,11 @@ export class SessionModel {
 		}
 		if (input.type === "thinking" && activeProblemOf(this.base)?.pluginProblem) return refused();
 		const targetsQuestion = input.type === "answer" || input.type === "question-aside";
-		const subject = targetsQuestion ? pendingQuestionOf(this.nativeHistory()) : null;
+		// A pause may target any question of an open set; an answer only the
+		// first (the server takes a set's answers in call order).
+		const subject = input.type === "question-aside"
+			? pendingQuestionSetOf(this.nativeHistory()).find((q) => q.toolCallId === input.toolCallId && (questionKey === undefined || q.key === questionKey)) ?? null
+			: targetsQuestion ? pendingQuestionOf(this.nativeHistory()) : null;
 		// A render-scoped answer must not move to another occurrence sharing
 		// its id. This identity is local only; the server's wire is unchanged.
 		if (targetsQuestion && questionKey !== undefined &&
@@ -1349,22 +1356,37 @@ export class SessionModel {
 	async askAboutQuestion(req: QuestionAsideRequest, onAccepted?: () => void): Promise<boolean> {
 		const text = req.text.trim();
 		const images = req.images ?? [];
-		const subject = pendingQuestionOf(this.nativeHistory());
-		if ((!text && images.length === 0) || !subject || subject.key !== req.key || subject.toolCallId !== req.toolCallId) return false;
+		const set = pendingQuestionSetOf(this.nativeHistory());
+		const subject = set.find((q) => q.key === req.key && q.toolCallId === req.toolCallId);
+		if ((!text && images.length === 0) || !subject) return false;
 		const form: AsideFormStash = req.form ?? { values: [], dontKnow: false, otherSelected: false, other: "", text: "", thinking: "" };
 		this.saveQuestionDraft(req.key, {
 			ask: req.boxText ?? req.text,
 			...(req.readingThinking ? { readingThinking: req.readingThinking } : {}),
 			...(req.form ? { form: remapDraftByValue(form, subject.tool, subject.input, subject.toolCallId) } : {}),
 		});
+		const stashes: AsideStash[] = [];
 		const fingerprint = questionFingerprint(subject.tool, subject.input);
-		this.asideStash = fingerprint ? { fingerprint, form, opened: req.opened, ...(req.readingThinking ? { readingThinking: req.readingThinking } : {}) } : null;
-		this.asideAdopted = null;
+		if (fingerprint) stashes.push({ fingerprint, form, opened: req.opened, ...(req.readingThinking ? { readingThinking: req.readingThinking } : {}) });
+		// A question set closes with the pause: what he had on the others goes
+		// to the teacher and waits for an identical re-pose too.
+		const siblings: Record<string, { opened: boolean; working?: string }> = {};
+		for (const sibling of set) {
+			if (sibling === subject) continue;
+			const draft = this.questionDrafts.get(sibling.key)?.form;
+			const working = draft ? [draft.text.trim(), draft.thinking.trim()].filter(Boolean).join("\n\n") : "";
+			siblings[sibling.toolCallId] = { opened: req.opened, ...(working ? { working } : {}) };
+			const print = draft ? questionFingerprint(sibling.tool, sibling.input) : null;
+			if (draft && print) stashes.push({ fingerprint: print, form: stashFromDraft(draft, sibling.tool, sibling.input, sibling.toolCallId), opened: req.opened });
+		}
+		this.asideStash = stashes.length > 0 ? stashes : null;
+		this.asideAdopted = new Map();
 		const accepted = await this.send({
 			type: "question-aside", toolCallId: req.toolCallId, text, opened: req.opened,
 			...(images.length > 0 ? { images: imagesOf(images) } : {}),
 			...(req.working?.trim() ? { working: req.working } : {}),
 			...(req.readingThinking?.trim() ? { readingThinking: req.readingThinking } : {}),
+			...(Object.keys(siblings).length > 0 ? { siblings } : {}),
 		}, () => {
 			// Images pasted into the box since the click stay there.
 			const sent = new Set(images.map((entry) => entry.id));
@@ -1383,15 +1405,19 @@ export class SessionModel {
 	 * before pausing, so the card reopens exactly as it was, or null.
 	 */
 	adoptAsideDraft(pending: { key: string; tool: string; input: unknown; toolCallId: string }): { opened: boolean } | null {
-		if (this.asideAdopted?.key === pending.key) return { opened: this.asideAdopted.opened };
-		const stash = this.asideStash;
-		if (!stash || stash.fingerprint !== questionFingerprint(pending.tool, pending.input)) return null;
-		this.asideStash = null;
+		const adopted = this.asideAdopted.get(pending.key);
+		if (adopted !== undefined) return { opened: adopted };
+		const print = questionFingerprint(pending.tool, pending.input);
+		const index = this.asideStash?.findIndex((entry) => entry.fingerprint === print) ?? -1;
+		if (!this.asideStash || index < 0) return null;
+		const stash = this.asideStash[index]!;
+		this.asideStash.splice(index, 1);
+		if (this.asideStash.length === 0) this.asideStash = null;
 		this.saveQuestionDraft(pending.key, {
 			form: remapDraftByValue(stash.form, pending.tool, pending.input, pending.toolCallId),
 			...(stash.readingThinking ? { readingThinking: stash.readingThinking } : {}),
 		});
-		this.asideAdopted = { key: pending.key, opened: stash.opened };
+		this.asideAdopted.set(pending.key, stash.opened);
 		return { opened: stash.opened };
 	}
 

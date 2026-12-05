@@ -401,10 +401,12 @@ describe("practice prompt composition (own directory + the formatting appendix)"
 	it("blocking question guidance composes for prober and teacher without changing practice", () => {
 		for (const phase of ["prober", "teacher"] as const) {
 			const prompt = composeInstructions(phase);
-			assert.match(prompt, /Use each answer to decide what to ask next/);
+			assert.match(prompt, /use each answer to decide what to ask next/);
+			assert.match(prompt, /2–5 question calls in one message/, "independent questions may go as a set");
 			assert.doesNotMatch(prompt, /wait for the answer|ask, then end your turn|one question per turn/i);
 		}
-		assert.doesNotMatch(composeInstructions("practice"), /Use each answer to decide what to ask next/);
+		assert.doesNotMatch(composeInstructions("practice"), /use each answer to decide what to ask next/);
+		assert.match(composeInstructions("intake"), /ask 2–5 of them at once as several calls in one message/);
 	});
 
 	it("the SHARED formatting guide composes (owner, 2026-10-04 late): LaTeX delimiters in every setting", () => {

@@ -8,11 +8,11 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { ChatInputError, inputAppends, dismissAppends, parseChatInput } from "../src/core/input-events.ts";
 import {
 	buildHintPrompt, hintLeakProblem, hintSnapshots, hintTarget, parseQuestionAssistInput, questionAsideAppends,
-	questionFingerprint, remapDraftByValue, withHints,
+	questionFingerprint, remapDraftByValue, stashFromDraft, withHints,
 } from "../src/core/question-assist.ts";
 import { asideAnswer, buildAnswer, compactAnswerForModel, dismissedAnswer, normalizeOptions, questionDisplayOptions, resolveCorrect, type QuestionData } from "../src/core/question-core.ts";
 import {
-	danglingQuestionOf, INTERRUPTED_TEXT, newAnswerResult, newUserMessage, nativeInputCause, pendingQuestionOf, reconstructRequestCause, toLlmMessages,
+	danglingQuestionOf, INTERRUPTED_TEXT, newAnswerResult, newUserMessage, nativeInputCause, pendingQuestionOf, pendingQuestionSetOf, reconstructRequestCause, toLlmMessages,
 	type LhMessage,
 } from "../src/core/native-messages.ts";
 import { sessionMarkdown } from "../src/core/session-markdown.ts";
@@ -44,12 +44,19 @@ describe("parseChatInput — question-aside", () => {
 		assert.deepEqual(parsed, { type: "question-aside", toolCallId: "c1", text: "hi", opened: false, working: " draft ", readingThinking: "notes" });
 		assert.deepEqual(parseChatInput({ type: "question-aside", toolCallId: "c1", text: "hi", working: "  " }), { type: "question-aside", toolCallId: "c1", text: "hi" });
 	});
+	it("a question set's pause carries the other questions' drafts by call id", () => {
+		const parsed = parseChatInput({ type: "question-aside", toolCallId: "c1", text: "hi", siblings: { c2: { opened: true, working: "R = 2k" }, c3: { working: "  " } } });
+		assert.deepEqual(parsed, { type: "question-aside", toolCallId: "c1", text: "hi", siblings: { c2: { opened: true, working: "R = 2k" }, c3: {} } });
+		assert.deepEqual(parseChatInput({ type: "question-aside", toolCallId: "c1", text: "hi", siblings: {} }), { type: "question-aside", toolCallId: "c1", text: "hi" });
+	});
 	// Pasted images may ride the message (tests/paste-images.test.tsx).
 	it("rejects empty text with no images, a missing target, malformed images and mistyped fields", () => {
 		for (const body of [
 			{ toolCallId: "c1", text: "   " }, { text: "hi" }, { toolCallId: "", text: "hi" },
 			{ toolCallId: "c1", text: "hi", images: "one" }, { toolCallId: "c1", text: "hi", images: [{ type: "image" }] },
 			{ toolCallId: "c1", text: "hi", working: 3 }, { toolCallId: "c1", text: "hi", opened: "yes" },
+			{ toolCallId: "c1", text: "hi", siblings: [] }, { toolCallId: "c1", text: "hi", siblings: { c2: { working: 1 } } },
+			{ toolCallId: "c1", text: "hi", siblings: { c2: { opened: "no" } } }, { toolCallId: "c1", text: "hi", siblings: { c2: "draft" } },
 		]) assert.throws(() => parseChatInput({ type: "question-aside", ...body }), ChatInputError, JSON.stringify(body));
 	});
 });
@@ -83,6 +90,16 @@ describe("questionAsideAppends", () => {
 		assert.equal(content(appends[1]!).paused, true);
 		assert.equal(content(appends[1]!).batch, undefined);
 		assert.deepEqual((appends[0] as { details: { aside: unknown } }).details.aside, { role: "batch" });
+	});
+
+	it("a question set: any open question can be paused, and the others close with his drafts", () => {
+		const messages = [user(), assistant("a1", [["quiz", QUIZ, "q1"], ["explain", EXPLAIN, "q2"], ["ask_user_question", ASK, "q3"]])];
+		const appends = questionAsideAppends({ messages }, { ...aside("q2"), siblings: { q1: { opened: true, working: "I picked b" }, q3: { opened: true } } } as never);
+		const content = (m: LhMessage) => JSON.parse(((m as { content: Array<{ text: string }> }).content[0]!).text);
+		assert.deepEqual(appends.map((m) => (m as { toolCallId?: string }).toolCallId ?? "user"), ["q1", "q2", "q3", "user"]);
+		assert.deepEqual(content(appends[0]!), { kind: "quiz", paused: true, batch: true, opened: true, workingSoFar: "I picked b" });
+		assert.equal(content(appends[1]!).batch, undefined, "q2 is the paused one");
+		assert.deepEqual(content(appends[2]!), { kind: "ask", paused: true, batch: true, opened: true });
 	});
 
 	it("refuses a malformed sibling until it is retried or discarded", () => {
@@ -178,10 +195,29 @@ describe("hints on the answer", () => {
 
 describe("asideAnswer / compactAnswerForModel", () => {
 	it("a batch result says only paused and batch", () => {
-		assert.deepEqual(compactAnswerForModel(asideAnswer("explain", "explain", "q", "batch", { working: "ignored" })), { kind: "explain", paused: true, batch: true });
+		assert.deepEqual(compactAnswerForModel(asideAnswer("explain", "explain", "q", "batch")), { kind: "explain", paused: true, batch: true });
+	});
+	it("a question-set sibling closed by the pause keeps what he had on it", () => {
+		assert.deepEqual(compactAnswerForModel(asideAnswer("explain", "explain", "q", "batch", { opened: true, working: "V = IR, so 2 V" })),
+			{ kind: "explain", paused: true, batch: true, opened: true, workingSoFar: "V = IR, so 2 V" });
+		assert.equal(compactAnswerForModel(asideAnswer("quiz", "quiz", "q", "batch", { readingThinking: "notes", hints: [{ text: "h", at: "t" }] })).hints, undefined,
+			"only the paused question carries its hints and reading notes");
 	});
 	it("an asked result carries nothing the learner did not write", () => {
 		assert.deepEqual(compactAnswerForModel(asideAnswer("quiz", "quiz", "q", "asked")), { kind: "quiz", paused: true });
+	});
+});
+
+describe("pendingQuestionSetOf", () => {
+	it("lists every open question of the newest teacher message in call order; one alone is no set", () => {
+		const messages = [user(), assistant("a1", [["quiz", QUIZ, "q1"], ["explain", EXPLAIN, "q2"], ["ask_user_question", ASK, "q3"]])];
+		const set = pendingQuestionSetOf(messages);
+		assert.deepEqual(set.map((q) => q.toolCallId), ["q1", "q2", "q3"]);
+		assert.deepEqual(set[0], pendingQuestionOf(messages), "the first is the dock's plain subject");
+		const answered = [...messages, newAnswerResult("q1", "quiz", dismissedAnswer("quiz", "q"))];
+		assert.deepEqual(pendingQuestionSetOf(answered).map((q) => q.toolCallId), ["q2", "q3"], "answered ones leave the set");
+		assert.equal(pendingQuestionSetOf([user(), assistant("a1", [["quiz", QUIZ, "q1"]])]).length, 1);
+		assert.deepEqual(pendingQuestionSetOf([user()]), []);
 	});
 });
 
@@ -203,6 +239,17 @@ describe("question identity across a re-pose", () => {
 		assert.equal(fp("explain", EXPLAIN), fp("explain", { ...EXPLAIN, nodeId: "n9" }));
 		assert.notEqual(fp("explain", EXPLAIN), fp("explain", { ...EXPLAIN, correctAnswer: "Other." }));
 	});
+	it("a saved draft stashes by value and maps back onto a re-posed call", () => {
+		const draft = remapDraftByValue({ values: ["b"], dontKnow: false, otherSelected: false, other: "", text: "", thinking: "because", confidence: 70 }, "quiz", QUIZ, "q1");
+		const stash = stashFromDraft(draft, "quiz", QUIZ, "q1");
+		assert.deepEqual(stash.values, ["b"]);
+		assert.equal(stash.thinking, "because");
+		assert.equal(stash.confidence, 70);
+		const back = remapDraftByValue(stash, "quiz", QUIZ, "other-id");
+		const shown = questionDisplayOptions(normalizeOptions(QUIZ.options), "quiz", false, "other-id").options;
+		assert.deepEqual([...back.selection.selected].map((i) => shown[i]!.value), ["b"]);
+	});
+
 	it("maps the stash by option value onto the new call's shuffle", () => {
 		const stash = { values: ["c"], dontKnow: false, otherSelected: false, other: "", text: "", thinking: "because", confidence: 72 };
 		for (const callId of ["call-one", "call-two", "call-three"]) {

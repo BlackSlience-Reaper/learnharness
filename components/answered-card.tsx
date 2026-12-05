@@ -82,13 +82,16 @@ function HintsUsed({ hints, source }: { hints: QuestionHintSnapshot[]; source: S
  * a free-answer challenge): they show its verdict and sentence, or that
  * nobody graded them. A challenge also lists its earlier attempts.
  */
-export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMessageId }: {
+export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMessageId, setPosition }: {
 	answer: QuestionAnswerData;
 	input?: unknown;
 	toolCallId?: string;
 	/** The tutor message that asked the question: makes the card's teacher text citable. */
 	sourceMessageId?: string;
+	/** Its place in a question set posed together ("Question 2 of 4"). */
+	setPosition?: { index: number; total: number } | null;
 }) {
+	const setLabel = setPosition ? <span data-testid="question-set-label" className="font-ui text-xs font-medium normal-case tracking-normal text-muted-foreground">Question {setPosition.index} of {setPosition.total}</span> : null;
 	const answer = answerForPresentation(savedAnswer, input);
 	const source = sourceMark(sourceMessageId);
 	const optionLetters = answeredOptionLetters(savedAnswer, input);
@@ -187,6 +190,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 	if (answer.dismissed) {
 		return (
 			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground">
+				{setLabel && <div className="mb-1">{setLabel}</div>}
 				<span className="font-medium" {...source}>{answer.questionText}</span> — skipped
 				{attemptsStrip}
 				{answer.hints?.length ? <HintsUsed hints={answer.hints} source={source} /> : null}
@@ -199,6 +203,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 	if (answer.aside) {
 		return (
 			<div className="rounded-xl border bg-card p-4 text-sm text-muted-foreground" data-testid="paused-card">
+				{setLabel && <div className="mb-1">{setLabel}</div>}
 				<span className="font-medium" {...source}>{answer.questionText}</span> — paused{answer.aside.role === "asked" ? ": you asked the teacher" : ""}
 				{answer.hints?.length ? <HintsUsed hints={answer.hints} source={source} /> : null}
 			</div>
@@ -286,6 +291,7 @@ export function AnsweredCard({ answer: savedAnswer, input, toolCallId, sourceMes
 					) : (
 						<StatusBadge text="incorrect" color="var(--lh-error)" {...pop} />
 					))}
+				{setLabel && <span className="ml-auto">{setLabel}</span>}
 			</div>
 			{/* The question's attachments (owner 2026-12-02): above its text,
 			    re-rendered from the original call and the session's snapshots. */}
