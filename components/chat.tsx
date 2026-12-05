@@ -30,6 +30,7 @@ import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/ai-e
 import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
+import { ToolRunRows } from "@/components/tool-run-group";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
 import { markAnswerFresh } from "@/components/fresh-answers";
@@ -2345,7 +2346,13 @@ ${draft}` : item.text);
 									) : (
 									<Message from="assistant" className="max-w-full" data-older-transcript-row={mi < newestTurnFrom ? "" : undefined}>
 									<MessageContent className="w-full">
-											{m.parts.map((part, pi) => {
+											{/* Tool-call groups (owner, 2026-12-05): runs of quiet tool rows and
+											    thinking fold into one summary row; a step boundary showing
+											    checks, a side entry or the teach divider breaks a run. */}
+											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1}
+												stepCarries={(pi) => !!checkPlaces.get(m.id)?.get(pi)?.length || sideEntries.get(m.id)?.has(pi) === true ||
+													(mi > 0 && phases[mi] === "teach" && phases[mi - 1] !== "teach" && teachStepIndex(m.parts) === pi)}
+												rows={m.parts.map((part, pi) => {
 												if (part.pluginProblem) return <ProblemCard key={pi} part={{ ...part, state: part.state ?? "input-available", toolCallId: part.toolCallId ?? "" }} />;
 												if (part.pluginQuestion) return <PluginQuestionPart key={pi} part={part} chatId={chatId} />;
 												const isLastPart = mi === messages.length - 1 && pi === m.parts.length - 1;
@@ -2439,7 +2446,7 @@ ${draft}` : item.text);
 														return null;
 													}
 												}
-											})}
+											})} />
 										</MessageContent>
 										{m.role === "assistant" && renderChecks(checkPlaces.get(m.id)?.get(m.parts.length))}
 										{m.role === "assistant" && renderSideEntry(sideEntries.get(m.id)?.get(m.parts.length))}
