@@ -150,15 +150,20 @@ export function useSideThread(chatId: string, messages: readonly LhMessage[], ge
 			.then((response) => consume(response, thread.id, token))
 			.catch((error) => { if (!controller.signal.aborted && token === connection.current?.token) dispatch({ type: "error", threadId: thread.id, error: String(error.message ?? error) }); });
 	}, [chatId, consume]);
-	const open = useCallback(({ anchor, passage, sourceMessageId, questionCallId }: SideThreadOpenArgs) => {
+	const open = useCallback(({ anchor, passage, sourceMessageId, questionCallId }: SideThreadOpenArgs): boolean => {
 		const source = sourceMessageId ?? passage?.sourceMessageId ?? (questionCallId ? messagesRef.current.find((message) => message.role === "assistant" &&
 			message.content.some((block) => block.type === "toolCall" && block.id === questionCallId))?.id : undefined);
 		const segmentId = sideSegmentId(messagesRef.current, source);
-		if (!segmentId) return;
+		if (!segmentId) return false;
 		const thread = threadsRef.current.find((entry) => entry.anchor.messageId === segmentId);
-		dispatch({ type: "open", segmentId, anchor, passage, thread });
+		const action = { type: "open", segmentId, anchor, passage, thread } as const;
+		// Ahead of the render, so an ask in the same tick (the selection Ask's
+		// Send) lands in this thread with this passage.
+		stateRef.current = sideThreadReducer(stateRef.current, action);
+		dispatch(action);
 		if (thread) attach(thread);
 		else { connection.current?.controller.abort(); connection.current = null; }
+		return true;
 	}, [attach]);
 	const close = useCallback((expectedThreadId?: string) => {
 		if (expectedThreadId && stateRef.current?.threadId !== expectedThreadId) return;

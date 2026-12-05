@@ -93,8 +93,8 @@ import { QuestionAskBox } from "@/components/question-ask-box";
 import { QuestionHints } from "@/components/question-hints";
 import { HINT_UNAVAILABLE, hintableQuestion, useQuestionAssist, type HintArgs, type QuestionAssistView } from "@/components/use-question-assist";
 import {
-	AskTeacherPopover, askMessageWithQuote, createAskTeacherAction,
-	ASK_BROKEN_QUESTION_FIRST, ASK_WAIT_FOR_TEACHER, selectionAskBlocked,
+	AskTeacherPopover, createAskTeacherAction, ASK_WAIT_FOR_SIDE_ANSWER,
+	ASK_BROKEN_QUESTION_FIRST, ASK_WAIT_FOR_TEACHER,
 	type AskTarget,
 } from "@/components/ask-teacher-popover";
 import { captureSelection, QUESTION_SOURCE_ATTRIBUTE } from "@/components/selection-text";
@@ -1102,16 +1102,17 @@ export function Chat({
 			if (navigation === sideNavigation.current) sideThread.close(id);
 		});
 	}, [recording.finishFor, sideThread.state?.threadId, sideThread.close]);
-	const openSideThread = useCallback((args: SideThreadOpenArgs) => {
+	/** Resolves true once the thread is open (false: superseded or no segment). */
+	const openSideThread = useCallback(async (args: SideThreadOpenArgs): Promise<boolean> => {
 		const navigation = ++sideNavigation.current;
 		const current = sideThread.state;
 		const source = args.sourceMessageId ?? args.passage?.sourceMessageId ?? (args.questionCallId ? nativeMessages.find((message) => message.role === "assistant" &&
 			message.content.some((block) => block.type === "toolCall" && block.id === args.questionCallId))?.id : undefined);
 		if (current && current.segmentId !== sideSegmentId(nativeMessages, source) && recording.active && recording.destinationId === `side:${current.threadId}`) {
-			void recording.finishFor(`side:${current.threadId}`).then(() => {
-				if (navigation === sideNavigation.current) sideThread.open(args);
-			});
-		} else sideThread.open(args);
+			await recording.finishFor(`side:${current.threadId}`);
+			return navigation === sideNavigation.current && sideThread.open(args);
+		}
+		return sideThread.open(args);
 	}, [nativeMessages, recording.active, recording.destinationId, recording.finishFor, sideThread.open, sideThread.state]);
 	const goToCurrentSideStep = sideThread.state && sideThread.currentSegmentId && sideThread.state.segmentId !== sideThread.currentSegmentId
 		? () => openSideThread({ sourceMessageId: sideThread.currentSegmentId!, anchor: sideThread.state!.anchor }) : undefined;
@@ -1151,12 +1152,10 @@ export function Chat({
 		window.addEventListener(kbdEventForChat("toggle-question-thread"), focusAskField);
 		return () => window.removeEventListener(kbdEventForChat("toggle-question-thread"), focusAskField);
 	}, [focusAskField]);
-	// The toolbar over the teacher's prose: Cite, and Ask (always the MAIN
-	// teacher; the side helper keeps only its paragraph-end bubble).
+	// The toolbar over the teacher's prose: Cite, and Ask (owner, 2026-12-05:
+	// answered in the side chat of the passage's segment, never the main one).
 	const [askTarget, setAskTarget] = useState<AskTarget | null>(null);
-	const askSelectionBlockedRef = useRef<() => string | null>(() => null);
-	const askAvailability = useMemo(() => ({ blocked: () => askSelectionBlockedRef.current() }), []);
-	const askAction = useMemo(() => createAskTeacherAction({ chatId, availability: askAvailability, open: setAskTarget }), [chatId, askAvailability]);
+	const askAction = useMemo(() => createAskTeacherAction({ chatId, open: setAskTarget }), [chatId]);
 	const selectionActions = useMemo(() => [citeAction, askAction], [citeAction, askAction]);
 	const router = useRouter();
 	const transcriptElementRef = useRef<HTMLElement | null>(null);
@@ -1371,22 +1370,19 @@ export function Chat({
 		const { key, ...args } = last;
 		void sendHint(key, args);
 	}, [sendHint]);
-	// The highlight Ask: where the message goes is decided now. With a
-	// builtin question open it is an aside quoting the passage; otherwise a
-	// normal message with the quote (the plain composer send).
-	askSelectionBlockedRef.current = () => selectionAskBlocked({
-		otherDockOwner: pluginOwnsDock || !!activeProblem, builtinPending: !!pending, askBox: asksHere, malformedSibling: malformedQuestions.length > 0,
-	});
-	const sendSelectionQuestion = (question: string, target: AskTarget): Promise<boolean> => {
-		const text = askMessageWithQuote(target.citation, question);
-		return new Promise<boolean>((resolve) => {
-			// Asked from a passage further up (owner, 2026-12-04): once the
-			// question is on its way, the transcript goes to the newest message,
-			// where his question and the teacher's reply appear.
-			const accepted = () => { resolve(true); void scrollContextRef.current?.scrollToBottom(); };
-			const settled = pendingRef.current ? askTeacher(text, accepted) : prepareText(text, accepted);
-			void settled.then(resolve, () => resolve(false));
-		});
+	// The highlight Ask: the popover hands over to the side chat of the
+	// passage's segment, opened where the passage is, quoting it, and the
+	// answer streams there. The main conversation never sees it.
+	const askTargetSegment = askTarget ? sideSegmentId(nativeMessages, askTarget.citation.messageId) : undefined;
+	const askPopoverBlocked = sideThread.state?.answering && sideThread.state.segmentId === askTargetSegment ? ASK_WAIT_FOR_SIDE_ANSWER : null;
+	const sendSelectionQuestion = async (question: string, target: AskTarget): Promise<boolean> => {
+		const { version: _version, chatId: _chatId, comment: _comment, messageId, text, ...selector } = target.citation;
+		const opened = await openSideThread({ anchor: { kind: "range", range: target.range }, passage: { text, sourceMessageId: messageId, selector } });
+		if (!opened) return false;
+		// The side chat owns it from here: it shows the answer as it streams,
+		// or the error with the question kept in its own field.
+		void sideThread.ask(question.trim());
+		return true;
 	};
 	const closeAsk = useCallback(() => setAskTarget(null), []);
 	// With nothing open the words go as the composer's would (a steer while
@@ -1407,7 +1403,6 @@ export function Chat({
 			onSend={() => sendFromCheck(assistantSendText(sendableFindings(check)), () => { void assistantChecks.markSent(check.id); })}
 			onDismiss={() => { void assistantChecks.dismiss(check.id); }} />
 	)) ?? null;
-	const askPopoverBlocked = askSelectionBlockedRef.current() ?? (pending ? askDisabledReason : textSendBlocked);
 	const sendNext = useCallback(() => {
 		if (!nextReady || submissionRunner.occupied) return;
 		if (pendingTextInput) { void prepareText(); return; }

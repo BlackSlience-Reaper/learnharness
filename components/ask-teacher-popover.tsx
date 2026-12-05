@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { MessageCircleQuestionIcon } from "lucide-react";
-import { CITATION_MAX_TEXT_LENGTH, serializeCitation, type TutorCitation } from "@/src/core";
+import { CITATION_MAX_TEXT_LENGTH, type TutorCitation } from "@/src/core";
 import { MenuShell } from "./menu-shell";
 import { useInteractionLayers } from "./interaction-layers";
 import { isInteractionScopeEligible } from "./plugin-input-focus";
@@ -10,10 +10,11 @@ import { CitationCommentEditor, type CommentEditorCopy } from "./citation-commen
 import { highlightRange } from "./citation-source";
 import type { SelectionAction } from "./selection-toolbar";
 
-/** Copy for the selection Ask while the dock belongs to something else. */
-export const ASK_OPEN_QUESTION_FIRST = "Answer the open question first";
+/** Copy for the question ask box while the question can't take an aside. */
 export const ASK_BROKEN_QUESTION_FIRST = "Retry or discard the broken question first";
 export const ASK_WAIT_FOR_TEACHER = "Wait for the teacher to finish";
+/** The selection Ask while its side chat is still answering. */
+export const ASK_WAIT_FOR_SIDE_ANSWER = "Wait for the side answer to finish";
 
 /** The Cite comment field's words, for a question to the teacher. */
 const ASK_COPY: CommentEditorCopy = {
@@ -25,25 +26,6 @@ const ASK_COPY: CommentEditorCopy = {
 	shorten: "Shorten question",
 };
 
-/**
- * Why the selection Ask is off for the page right now, or null. A plugin
- * question, a practice problem, or a builtin question without an ask box
- * (intake) owns the dock and takes an answer first; a malformed sibling must
- * be retried or discarded before the open question can be paused. With a
- * builtin question open Ask becomes an aside; with none, a plain message.
- */
-export function selectionAskBlocked(page: { otherDockOwner: boolean; builtinPending: boolean; askBox: boolean; malformedSibling: boolean }): string | null {
-	if (page.otherDockOwner || (page.builtinPending && !page.askBox)) return ASK_OPEN_QUESTION_FIRST;
-	if (page.builtinPending && page.malformedSibling) return ASK_BROKEN_QUESTION_FIRST;
-	return null;
-}
-
-/** What the selection Ask needs to know about the page, read when the toolbar shows. */
-export interface AskAvailability {
-	/** Why Ask can't run for this selection right now (null = it can). */
-	blocked(): string | null;
-}
-
 /** A selection waiting for its question: the cited text and where it sits. */
 export interface AskTarget {
 	citation: TutorCitation;
@@ -51,14 +33,12 @@ export interface AskTarget {
 }
 
 /**
- * The toolbar's Ask button on the teacher's prose: always the MAIN teacher,
- * never the side helper. It opens the small ask popover on the selection;
- * where the message goes (an aside on the open question, or a normal message
- * with the quote) is decided when it is sent.
+ * The toolbar's Ask button on the teacher's prose. It opens the small ask
+ * popover on the selection; on Send the question goes to the side chat of
+ * the passage's segment (owner, 2026-12-05), whatever owns the dock.
  */
-export function createAskTeacherAction({ chatId, availability, open }: {
+export function createAskTeacherAction({ chatId, open }: {
 	chatId: string;
-	availability: AskAvailability;
 	open: (target: AskTarget) => void;
 }): SelectionAction {
 	return {
@@ -67,18 +47,13 @@ export function createAskTeacherAction({ chatId, availability, open }: {
 		ariaLabel: "Ask the teacher about this selection",
 		icon: MessageCircleQuestionIcon,
 		visible: () => true,
-		// The same length rule as Cite; then whatever owns the dock.
-		disabledLabel: (capture) => capture.selector.text.length > CITATION_MAX_TEXT_LENGTH ? "Shorten selection" : availability.blocked(),
+		// The same length rule as Cite.
+		disabledLabel: (capture) => capture.selector.text.length > CITATION_MAX_TEXT_LENGTH ? "Shorten selection" : null,
 		onSelect: (capture) => {
 			open({ citation: { version: 1, chatId, messageId: capture.messageId, ...capture.selector }, range: capture.range.cloneRange() });
 			return true;
 		},
 	};
-}
-
-/** The message a selection question becomes: the quote's link, then his words. */
-export function askMessageWithQuote(citation: TutorCitation, question: string): string {
-	return `${serializeCitation(citation)} ${question.trim()}`;
 }
 
 /**
@@ -89,9 +64,9 @@ export function askMessageWithQuote(citation: TutorCitation, question: string): 
  */
 export function AskTeacherPopover({ target, blocked, onSend, onClose }: {
 	target: AskTarget;
-	/** Why Send is off right now (e.g. the teacher is mid-turn), or null. */
+	/** Why Send is off right now (its side chat is mid-answer), or null. */
 	blocked: string | null;
-	/** Send the question; true = accepted (the popover closes). */
+	/** Hand the question to the side chat; true = it took over (the popover closes). */
 	onSend: (question: string, target: AskTarget) => Promise<boolean> | boolean;
 	onClose: () => void;
 }) {
