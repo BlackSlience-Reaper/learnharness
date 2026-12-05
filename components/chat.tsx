@@ -31,6 +31,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer";
 import { BrailleSpinner } from "@/components/braille-spinner";
 import { ToolPartRenderer } from "@/components/plugin-renderers";
 import { ToolRunRows } from "@/components/tool-run-group";
+import { laterQuestionFlags } from "@/components/tool-run-groups";
 import { Separator } from "@/components/ui/separator";
 import { AnsweredCard } from "@/components/answered-card";
 import { markAnswerFresh } from "@/components/fresh-answers";
@@ -417,6 +418,8 @@ export function Chat({
 	const renderFrom = Math.min(transcript.from, Math.max(0, newestTurnFrom));
 	const revealTranscript = transcript.revealAll;
 	const sideEntries = useMemo(() => sideEntryPoints(nativeMessages, messages), [nativeMessages, messages]);
+	// Per message: a later turn starts a question, so its answered ones fold.
+	const laterQuestions = useMemo(() => laterQuestionFlags(messages), [messages]);
 	// The teaching assistant: its cards sit under the turn each one checked,
 	// and blocks that fail to render here are reported for its next check.
 	const assistantChecks = useAssistantChecks(chatId);
@@ -2372,7 +2375,7 @@ ${draft}` : item.text);
 											    dispatches, settled checks, the turn-end ones included) fold into
 											    one summary row; prose, unsettled checks, a side entry or the
 											    teach divider break a run. */}
-											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1}
+											<ToolRunRows parts={m.parts} live={status === "streaming" && mi === messages.length - 1} laterQuestion={laterQuestions[mi] === true}
 												checksAt={(pi) => checkPlaces.get(m.id)?.get(pi)} renderChecks={(pi) => renderChecks(checkPlaces.get(m.id)?.get(pi))}
 												malformed={(part) => !busy && malformedQuestions.some(call => call.messageId === part.sourceMessageId && call.contentIndex === part.sourceContentIndex && call.toolCallId === part.toolCallId)}
 												stepCarries={(pi) => sideEntries.get(m.id)?.has(pi) === true ||

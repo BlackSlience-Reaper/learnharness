@@ -39,7 +39,7 @@ export function ToolRunGroup({ summary, liveLabel, children }: { summary: string
  *  `rows` is chat.tsx's own rendering of each part, index-aligned with
  *  `parts`; `renderChecks` draws the teaching-assistant checks placed at a
  *  boundary (parts.length: the turn's end). */
-export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderChecks, malformed }: {
+export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderChecks, malformed, laterQuestion }: {
 	parts: readonly LhViewPart[];
 	rows: readonly ReactNode[];
 	/** This message is the turn still streaming. */
@@ -48,6 +48,8 @@ export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderCh
 	checksAt: (index: number) => readonly RunCheck[] | undefined;
 	renderChecks: (index: number) => ReactNode;
 	malformed: RunContext["malformed"];
+	/** A later turn has started a question (laterQuestionFlags). */
+	laterQuestion: boolean;
 }) {
 	const { snapshot } = usePlugins();
 	const jobs = useContext(JobsContext);
@@ -55,7 +57,7 @@ export function ToolRunRows({ parts, rows, live, stepCarries, checksAt, renderCh
 		reserved: new Set(reservedToolRendererNames()),
 		customRenderers: new Set(snapshot.toolRenderers.map((entry) => entry.renderer.toolName)),
 		dispatched: (part) => pluginCallDispatched(part, jobs),
-		stepCarries, checksAt, malformed,
+		stepCarries, checksAt, malformed, laterQuestion,
 	};
 	const roles = runRoles(parts, ctx);
 	const end = parts.length;

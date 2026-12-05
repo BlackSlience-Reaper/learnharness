@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { LhViewPart } from "../src/core/view.ts";
-import { groupToolRuns, pluginCallDispatched, runLiveLabel, runRole, runRoles, runSummary, type RunCheck, type RunContext, type RunItem } from "../components/tool-run-groups.ts";
+import { answerVerdict, groupToolRuns, laterQuestionFlags, pluginCallDispatched, runLiveLabel, runRole, runRoles, runSummary, type RunCheck, type RunContext, type RunItem } from "../components/tool-run-groups.ts";
 
 const ctx = (over: Partial<RunContext> = {}): RunContext => ({
 	reserved: new Set(["demo", "visual", "show_image", "memory_commit", "research", "pdf", "probe_done", "quiz", "probe", "explain", "plan_init", "offer_practice"]),
@@ -15,6 +15,8 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => ({
 	stepCarries: () => false,
 	checksAt: () => undefined,
 	malformed: () => false,
+	// A later turn asked again: answered questions fold (the just-answered rule has its own tests).
+	laterQuestion: true,
 	...over,
 });
 const tool = (name: string, state = "output-available", extra: Partial<LhViewPart> = {}): LhViewPart => ({ type: `tool-${name}`, state, toolCallId: name, ...extra });
@@ -105,9 +107,9 @@ describe("turn groups", () => {
 	});
 
 	it("show three phrases, then count the rows behind the rest", () => {
-		const parts = [think(), tool("read"), tool("grep"), tool("ls"), tool("ls"), tool("quiz")];
+		const parts = [think(), tool("read"), tool("grep"), tool("ls"), tool("ls"), tool("research")];
 		assert.equal(runSummary(items(parts)), "Thought, read 1 file, ran 1 content search, and 3 more actions");
-		assert.equal(runSummary(items([think(), tool("read"), tool("grep"), tool("quiz")])), "Thought, read 1 file, ran 1 content search, and 1 more action");
+		assert.equal(runSummary(items([think(), tool("read"), tool("grep"), tool("research")])), "Thought, read 1 file, ran 1 content search, and 1 more action");
 	});
 
 	it("leave the running row out of the summary and name it in the live label", () => {
@@ -118,6 +120,51 @@ describe("turn groups", () => {
 		assert.equal(runLiveLabel(running), "Reading memory…");
 		assert.equal(runLiveLabel(think()), "Thinking…");
 		assert.equal(runLiveLabel(tool("read")), null);
+	});
+
+	it("keep the just-answered question outside until the next question starts", () => {
+		const latest = ctx({ laterQuestion: false });
+		// The last answered question of the session stays visible.
+		assert.deepEqual(rows([think(), tool("quiz"), step, think()], latest), [
+			{ kind: "group", indices: [0] }, { kind: "part", index: 1 }, { kind: "part", index: 2 }, { kind: "group", indices: [3] },
+		]);
+		// A later step starts the next question (still being written): the earlier one folds.
+		assert.deepEqual(rows([think(), tool("quiz"), step, think(), tool("quiz", "input-streaming")], latest), [
+			{ kind: "group", indices: [0, 1, 2, 3] }, { kind: "part", index: 4 },
+		]);
+		// A failed attempt at the next one counts as it starting.
+		assert.equal(runRoles([tool("quiz"), step, tool("probe", "output-error", { errorText: "x" })], latest)[0], "question");
+		// Questions posed in the same step do not fold each other.
+		assert.deepEqual(runRoles([tool("quiz"), tool("quiz")], latest).slice(0, 2), ["break", "break"]);
+		// A later turn starting one folds them all.
+		assert.deepEqual(runRoles([tool("quiz"), tool("quiz")], ctx({ laterQuestion: true })).slice(0, 2), ["question", "question"]);
+	});
+
+	it("flag the messages a later turn asks again after", () => {
+		const turn = (...parts: LhViewPart[]) => ({ role: "assistant", parts });
+		const user = { role: "user", parts: [text("answer")] };
+		assert.deepEqual(laterQuestionFlags([turn(tool("quiz")), user, turn(think()), turn(tool("probe", "input-streaming")), turn(think())]), [true, true, true, false, false]);
+		assert.deepEqual(laterQuestionFlags([turn(tool("read")), turn({ ...tool("plugin_ask"), pluginQuestion: { status: "unreadable" } as LhViewPart["pluginQuestion"] })]), [true, false]);
+	});
+
+	it("tally how the learner did on the folded questions", () => {
+		const quiz = (output: Record<string, unknown>) => tool("quiz", "output-available", { output: { kind: "quiz", ...output } });
+		assert.equal(answerVerdict({ kind: "quiz", correct: true }), "correct");
+		assert.equal(answerVerdict({ kind: "quiz", correct: false, dontKnow: true }), "didn't know");
+		assert.equal(answerVerdict({ kind: "explain", correct: false }), "incorrect");
+		assert.equal(answerVerdict({ kind: "explain", text: "…" }), null);
+		assert.equal(answerVerdict({ kind: "ask", aside: { role: "asked" } }), "paused");
+		assert.equal(answerVerdict({ kind: "explain", assist: { gaveUp: true } }), "showed answer");
+		assert.equal(answerVerdict({ kind: "quiz", dismissed: true }), "dismissed");
+		assert.equal(runSummary(items([think(), quiz({ correct: true })])), "Thought, asked 1 question (correct)");
+		assert.equal(runSummary(items([quiz({ correct: true }), quiz({ correct: false }), quiz({ correct: true })])), "Asked 3 questions (2 correct, 1 incorrect)");
+		assert.equal(runSummary(items([quiz({ dontKnow: true }), quiz({ aside: { role: "asked" } })])), "Asked 2 questions (1 didn't know, 1 paused)");
+		assert.equal(runSummary(items([tool("explain", "output-available", { output: { kind: "explain", text: "…" } })])), "Asked 1 question");
+	});
+
+	it("always show the question tally, even past the third phrase", () => {
+		const parts = [think(), tool("read"), tool("grep"), tool("ls"), tool("quiz", "output-available", { output: { kind: "quiz", correct: false } })];
+		assert.equal(runSummary(items(parts)), "Thought, read 1 file, ran 1 content search, asked 1 question (incorrect), and 1 more action");
 	});
 
 	it("read a plugin dispatch the way the tool renderer does", () => {

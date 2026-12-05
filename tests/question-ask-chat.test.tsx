@@ -160,8 +160,7 @@ it("Esc in the box is claimed (no dismiss dialog); Enter with text pauses the qu
 	assert.equal(input.text, "Why clockwise at all?");
 	assert.equal(input.opened, false, "the check was still behind its invitation");
 	assert.equal(box(f), null, "the paused question leaves the dock at once");
-	// Its record folds into the turn's collapsed group ("Asked 1 question"): open it.
-	await act(async () => { [...f.document.querySelectorAll<HTMLElement>("[data-testid='tool-run-group'] > button")].find((b) => b.textContent?.includes("Asked 1 question"))!.click(); });
+	// The just-paused record stays outside the turn groups until the next question starts.
 	assert.match(f.document.body.textContent!, /paused: you asked the teacher/);
 	await act(async () => { release(new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })); });
 	await settle();
