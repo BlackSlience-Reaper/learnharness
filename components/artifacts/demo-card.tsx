@@ -295,13 +295,24 @@ function DemoFrame({
 			data-expanded={expanded ? "" : undefined}
 			className={expanded
 				// Over the popover's own defaults (centered, fit-content, inset border).
-				? "fixed inset-0 z-[200] m-0 flex h-dvh max-h-none w-screen max-w-none flex-col overflow-hidden border-0 bg-card p-4 text-card-foreground"
+				// lh-no-drag: the page's top-bar drag band underneath must not
+				// leak through (drag regions ignore z-order); the header below
+				// re-adds the window drag for its own band.
+				? "lh-no-drag fixed inset-0 z-[200] m-0 flex h-dvh max-h-none w-screen max-w-none flex-col overflow-hidden border-0 bg-card px-3 pb-3 pt-0 text-card-foreground"
 				: "rounded-xl border bg-card p-4 text-card-foreground"}
 		>
 			{/* Caption header (owner, 2026-10-07): kind label + title in the
 			   label's size/tracking (title normal-case, foreground) — the
-			   figure card's grammar plus a name. Switch + download far right. */}
-			<div className="flex items-center justify-between gap-2">
+			   figure card's grammar plus a name. Switch + download far right.
+			   EXPANDED, the header IS the window's title bar (owner, 2026-12-05:
+			   "这个demo放大后没法点到" — the buttons sat under the native
+			   min/max/close and inside the top bar's drag band): a 60px drag
+			   band like TopBar whose buttons carve out automatically, clear of
+			   the native window controls on either side. -mx-3 + px-3 puts the
+			   gutters on the window edge, where TopBar measures them from. */}
+			<div className={expanded
+				? "lh-drag lh-native-window-clearance lh-wco-gutter -mx-3 flex h-15 shrink-0 select-none items-center justify-between gap-2 px-3"
+				: "flex items-center justify-between gap-2"}>
 				<div className="flex min-w-0 items-baseline gap-2">
 					<span className="shrink-0 text-xs font-medium uppercase tracking-wide text-muted-foreground">
 						interactive demo
@@ -355,7 +366,7 @@ function DemoFrame({
 			{/* The stage: in the lesson a plain wrapper; expanded, the rest of the
 			    window — its size is what the demo is fitted to. It scrolls only
 			    when the demo is too tall even at the smallest scale. */}
-			<div ref={stageRef} data-testid="demo-stage" className={expanded ? "mt-2 min-h-0 flex-1 overflow-auto" : "mt-2"}>
+			<div ref={stageRef} data-testid="demo-stage" className={expanded ? "min-h-0 flex-1 overflow-auto" : "mt-2"}>
 			{/* A transform leaves the frame's layout box at full size: this box
 			    takes the size the scaled frame is drawn at. */}
 			<div style={fit && state.height ? { width: stage!.width, height: Math.ceil((state.height + 2) * fit.scale), overflow: "hidden" } : undefined}>
